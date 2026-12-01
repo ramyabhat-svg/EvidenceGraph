@@ -55,6 +55,7 @@ class NumericSlots(BaseModel):          # Framework 4.6. None = not established,
     unit: str | None = None             # 'percent' | 'percentage_point' | 'ratio' | a pint unit
     scale: Decimal | None = None        # 1000000 for 'million'
     period: str | None = None
+    dataset: str | None = None
     comparison_basis: str | None = None
     denominator: str | None = None
     numerator: str | None = None

@@ -10,7 +10,7 @@ from domain.schemas import AnchorKind, Claim, ClaimType, EvidenceChunk
 from worker.ingestion.anchors import stable_uuid
 from worker.extraction.slots import SlotContext, parse_all_numeric_slots
 
-EXTRACTOR_VERSION = "rules-2"
+EXTRACTOR_VERSION = "rules-4"
 
 _COMPARATIVE = re.compile(
     r"\b(outperform\w*|improv\w*|higher|lower|better|worse|than|versus|vs\.?|"

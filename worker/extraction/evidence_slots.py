@@ -96,6 +96,55 @@ def slots_from_chunk(chunk: EvidenceChunk) -> list[NumericSlots]:
                 output.append(slots[0])
         return output
 
+    # Long-form result rows name the identity and measurement fields explicitly.
+    by_name = {
+        re.sub(r"[^a-z0-9]+", "", header.casefold()): header
+        for header in headers
+    }
+    value_header = next(
+        (header for key, header in by_name.items()
+         if key in {"value", "result", "score"} or key.startswith(("value", "result", "score"))),
+        None,
+    )
+    metric_header = next(
+        (by_name[key] for key in ("metric", "measure", "outcome") if key in by_name),
+        None,
+    )
+    if value_header and metric_header:
+        model_header = next(
+            (by_name[key] for key in ("model", "method", "system", "approach", "configuration") if key in by_name),
+            None,
+        )
+        dataset_header = next(
+            (by_name[key] for key in ("dataset", "benchmark", "corpus", "task") if key in by_name),
+            None,
+        )
+        split_header = next(
+            (by_name[key] for key in ("split", "partition", "period", "evaluationperiod") if key in by_name),
+            None,
+        )
+        metric_text = chunk.cells[metric_header]
+        value_text = chunk.cells[value_header]
+        value_unit = _HDR_UNIT.search(value_header)
+        unit_text = value_unit.group(1).strip() if value_unit else ""
+        unit = (
+            {"%": "percent", "percent": "percent"}.get(unit_text.casefold())
+            or lx.UNIT_TOKENS.get(unit_text)
+        )
+        split_text = chunk.cells[split_header].strip() if split_header else ""
+        split = find_period(split_text) or (
+            " ".join(split_text.casefold().split()) if split_text else caption_period
+        )
+        context = SlotContext(
+            metric=_metric_name(metric_text),
+            entity=canonical_entity(chunk.cells[model_header]) if model_header else None,
+            unit=unit,
+            period=split,
+            dataset=chunk.cells[dataset_header].strip() if dataset_header else None,
+            anchor_id=f"{chunk.anchor.anchor_id}:c{headers.index(value_header)}",
+        )
+        return parse_all_numeric_slots(value_text, context)
+
     # Entity-row tables use the first column for an entity and the rest for metrics.
     entity = canonical_entity(label) if label else None
 

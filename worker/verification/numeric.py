@@ -16,7 +16,7 @@ from domain.schemas import (
 from worker.extraction.evidence_slots import slots_from_chunk
 
 
-VALIDATOR_VERSION = "numeric-1"
+VALIDATOR_VERSION = "numeric-2"
 
 _ureg = pint.UnitRegistry(non_int_type=Decimal)
 
@@ -137,6 +137,7 @@ def compare_slots(
         "metric",
         "entity",
         "period",
+        "dataset",
         "denominator",
         "comparison_basis",
     )

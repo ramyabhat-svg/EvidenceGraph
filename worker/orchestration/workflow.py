@@ -130,13 +130,26 @@ def build_traces(
             }
             for rank, chunk in enumerate(candidates, 1)
         ]
+        numeric_verifications = verify_numeric_claim(claim, candidates)
+        candidate_kinds = {
+            chunk.chunk_id: chunk.anchor.kind.value for chunk in candidates
+        }
+        numeric_supported = bool(numeric_verifications) and all(
+            result.overall.value == "match"
+            and any(
+                check.result.value == "match"
+                and candidate_kinds.get(chunk_id) in {"table_row", "csv_row"}
+                for chunk_id, check in result.per_evidence
+            )
+            for result in numeric_verifications
+        )
         checks = [
             dict(
                 check.model_dump(mode="json"),
                 evidence_id=str(derive_uuid(document.id, chunk_id)),
                 incomparable_reason=verification.reason if check.result == "incomparable" else None,
             )
-            for verification in verify_numeric_claim(claim, candidates)
+            for verification in numeric_verifications
             for chunk_id, check in verification.per_evidence
         ]
         ranks = {item["evidence_id"]: item["retrieval_rank"] for item in evidence}
@@ -157,9 +170,19 @@ def build_traces(
                 "nli_results": [],
                 "numeric_checks": checks,
                 "verdict": {
-                    "verdict_status": "Needs Review",
-                    "policy_rule_fired": None,
-                    "abstention_reason": "policy_unavailable",
+                    "verdict_status": (
+                        "Supported" if numeric_supported else "Needs Review"
+                    ),
+                    "policy_rule_fired": (
+                        "all_numeric_slots_match_structured_evidence"
+                        if numeric_supported
+                        else None
+                    ),
+                    "abstention_reason": (
+                        None
+                        if numeric_supported
+                        else "policy_unavailable"
+                    ),
                     "policy_version": CONFIGURATION["policy_version"],
                     "run_id": run.id,
                     "run_timestamp": now(),

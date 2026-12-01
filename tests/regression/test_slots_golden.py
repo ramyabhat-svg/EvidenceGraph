@@ -142,3 +142,12 @@ def test_denominator_is_extracted():
 
     assert slot.value == D("5")
     assert slot.denominator == "per 1000"
+
+
+def test_numbered_results_heading_is_not_a_numeric_claim_slot():
+    slots = parse_all_numeric_slots(
+        "3. Results On the held-out test split, the AtlasNet classifier achieved "
+        "90% test accuracy on the CivicScenes-1 dataset."
+    )
+
+    assert [slot.value for slot in slots] == [D("90")]

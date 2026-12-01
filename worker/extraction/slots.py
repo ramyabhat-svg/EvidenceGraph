@@ -15,6 +15,7 @@ class SlotContext:
     entity: str | None = None
     unit: str | None = None
     period: str | None = None
+    dataset: str | None = None
     denominator: str | None = None
     anchor_id: str | None = None
 
@@ -61,6 +62,11 @@ _KFOLD = re.compile(
 )
 
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+_SECTION_NUMBER = re.compile(
+    r"^\s*(?P<number>\d+(?:\.\d+)*(?:[.)])?)\s+"
+    r"(?:abstract|introduction|background|related work|methods?|study design|results?|discussion|conclusion|limitations?)\b",
+    re.I,
+)
 
 _APPROX = re.compile(
     r"(?:about|approximately|approx\.?|roughly|around|nearly|~)\s*$",
@@ -115,6 +121,9 @@ _ALIAS_ENT = re.compile(
     ]) + r")\b",
     re.I
 )
+_NAMED_MODEL = re.compile(
+    r"\b(?P<name>(?!(?i:the|a|an)\b)[A-Z][A-Za-z0-9-]*)\s+(?:classifier|model|system|network)\b"
+)
 _NAMED_ENTITY = re.compile(
     r"\b(?i:configuration|config|model|method|system)\s+[A-Z][A-Z0-9-]*\b"
     r"|\b(?:the\s+)?(?:baseline|control|proposed\s+(?:model|method))\b",
@@ -148,6 +157,7 @@ def _canon(mapping, surface):
 
 def canonical_metric(text: str) -> str:
     cleaned = re.sub(r"\([^)]*\)", "", text).strip().casefold()
+    cleaned = re.sub(r"^(?:metric|measure)\s*[:=]\s*", "", cleaned)
     return _canon(lx.METRIC_ALIASES, cleaned) or cleaned
 
 
@@ -177,6 +187,9 @@ def _entity(text):
     if match:
         return _canon(lx.ENTITY_ALIASES, match.group(0))
 
+    match = _NAMED_MODEL.search(text)
+    if match:
+        return canonical_entity(match.group("name"))
     match = _NAMED_ENTITY.search(text)
     return canonical_entity(match.group(0)) if match else None
 
@@ -185,8 +198,13 @@ def _entity_matches(text: str) -> list[tuple[int, int, str]]:
     """Find explicit model/configuration names and known entity aliases."""
     matches = [
         (match.start(), match.end(), canonical_entity(match.group(0)))
-        for pattern in (_ALIAS_ENT, _NAMED_ENTITY)
+        for pattern in (_ALIAS_ENT, _NAMED_ENTITY, _NAMED_MODEL)
         for match in pattern.finditer(text)
+    ]
+    matches = [
+        (start, end, canonical_entity(_NAMED_MODEL.search(text[start:end]).group("name")))
+        if _NAMED_MODEL.fullmatch(text[start:end]) else (start, end, entity)
+        for start, end, entity in matches
     ]
     return sorted(set(matches), key=lambda item: (item[0], item[1]))
 
@@ -273,6 +291,15 @@ def find_period(text):
     if match:
         return _canon(lx.PERIOD_ALIASES, match.group(0))
 
+    match = re.search(
+        r"\b(?:held[- ]out\s+)?(test|testing|train|training|validation|val)\s+(?:split|set|partition)\b",
+        text,
+        re.I,
+    )
+    if match:
+        surface = match.group(1).casefold()
+        return {"testing": "test", "training": "train", "val": "validation"}.get(surface, surface)
+
     match = _YEAR.search(text)
     return match.group(0) if match else None
 
@@ -281,7 +308,21 @@ def _valid_mentions(text):
     """Yield numeric mentions while ignoring citations, references and fold counts."""
     citations = [match.span() for match in _CITE.finditer(text)]
 
+    section_number = _SECTION_NUMBER.match(text)
+
     for match in MENTION.finditer(text):
+
+        # Ignore the numeral that labels a numbered section heading.
+        if section_number and match.start() == section_number.start("number"):
+            continue
+
+        # A trailing digit in a hyphenated dataset/model identifier is not a measurement.
+        if (
+            match.start() >= 2
+            and text[match.start() - 1] == "-"
+            and text[match.start() - 2].isalnum()
+        ):
+            continue
 
         # Ignore numbers inside citations such as [12] or [2, 3]
         if any(start <= match.start() < end for start, end in citations):
@@ -342,6 +383,12 @@ def _slot(text, match, context):
         and Decimal(0) <= value <= 1
     ):
         unit = "ratio"
+    elif (
+        unit is None
+        and metric in lx.BOUNDED_RATIO_METRICS
+        and Decimal(1) < value <= 100
+    ):
+        unit = "percent"
 
     denominator = _denominator(text, match.start(), context)
     basis = _comparison_basis(text, match.start())
@@ -356,6 +403,7 @@ def _slot(text, match, context):
         unit=unit,
         scale=scale,
         period=find_period(text) or context.period,
+        dataset=context.dataset or _dataset(text),
         comparison_basis=basis,
         denominator=denominator,
         numerator=numerator,
@@ -366,6 +414,14 @@ def _slot(text, match, context):
         ),
         source_anchor_id=context.anchor_id,
     )
+
+
+def _dataset(text: str) -> str | None:
+    match = re.search(
+        r"\bon\s+(?:the\s+)?([A-Z][\w.-]*(?:\s+[A-Z][\w.-]*){0,3})\s+dataset\b",
+        text,
+    )
+    return match.group(1).strip() if match else None
 
 
 def parse_all_numeric_slots(

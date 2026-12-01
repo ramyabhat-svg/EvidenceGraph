@@ -74,6 +74,60 @@ def test_claim_matches_evidence():
     assert result[0].reason == "matching_evidence_found"
 
 
+
+def test_simple_match_long_form_pdf_csv_row():
+    from worker.extraction.slots import parse_all_numeric_slots
+
+    document_id = uuid4()
+    anchor = SourceAnchor(
+        anchor_id="simple-match-row",
+        document_id=document_id,
+        kind=AnchorKind.CSV_ROW,
+        extraction_method="test",
+        parser_version="test",
+    )
+    evidence = EvidenceChunk(
+        chunk_id=uuid4(),
+        document_id=document_id,
+        anchor=anchor,
+        text="model: AtlasNet | dataset: CivicScenes-1 | split: Test | metric: Accuracy | value: 90",
+        cells={
+            "model": "AtlasNet",
+            "dataset": "CivicScenes-1",
+            "split": "Test",
+            "metric": "Accuracy",
+            "value": "90",
+        },
+    )
+    claim_text = (
+        "Results On the held-out test split, the AtlasNet classifier achieved "
+        "90% test accuracy on the CivicScenes-1 dataset."
+    )
+    slots = parse_all_numeric_slots(claim_text)
+    claim = Claim(
+        claim_id=uuid4(),
+        document_id=document_id,
+        claim_text=claim_text,
+        claim_type=ClaimType.QUANTITATIVE,
+        source_anchor_id="claim-anchor",
+        char_start=0,
+        char_end=len(claim_text),
+        numeric_slots=slots,
+        extraction_method="rules-4",
+        extraction_confidence=1.0,
+    )
+
+    assert [slot.value for slot in slots] == [Decimal("90")]
+    assert slots[0].entity == "AtlasNet"
+    assert slots[0].metric == "accuracy"
+    assert slots[0].period == "test"
+    assert slots[0].dataset == "CivicScenes-1"
+
+    result = verify_numeric_claim(claim, [evidence])
+    assert len(result) == 1
+    assert result[0].overall == CheckResult.MATCH
+    assert result[0].per_evidence[0][1].failed_slots == []
+
 def test_claim_mismatches_evidence():
     result = verify_numeric_claim(
         make_claim(),
@@ -138,7 +192,7 @@ def test_evidence_comparison_details_are_preserved():
 
     assert evidence_id is not None
     assert numeric_check.result == CheckResult.MATCH
-    assert numeric_check.validator_version == "numeric-1"
+    assert numeric_check.validator_version == "numeric-2"
 
 
 def test_percentage_point_difference_can_use_two_separate_endpoint_passages():
