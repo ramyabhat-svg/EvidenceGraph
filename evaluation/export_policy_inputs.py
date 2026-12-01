@@ -22,6 +22,8 @@ def export_dev_inputs(
     run = session.get(AnalysisRunRow, run_id)
     if run is None:
         raise ValueError("Unknown analysis run.")
+    if run.configuration.get("calibration_status") == "synthetic_only":
+        raise ValueError("Synthetic fixture verdicts cannot calibrate the engineering policy.")
     document = session.get(DocumentRow, run.document_id)
     if document is None or document.status != "complete":
         raise ValueError("The run's document must be complete.")

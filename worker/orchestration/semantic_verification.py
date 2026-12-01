@@ -34,6 +34,7 @@ from worker.orchestration.reranking import (
 )
 from worker.orchestration.retrieval import retrieve_for_claim
 from worker.orchestration.run_identity import analysis_run_id, experiment_config
+from worker.orchestration.synthetic_policy import PROFILE, decide_fixture
 from worker.orchestration.verification import ClaimNumericVerification
 from worker.verification.numeric import SlotVerification
 
@@ -62,7 +63,11 @@ def generate_document_verdicts(
     if document is None:
         raise PersistenceNotFoundError(f"document {document_id} does not exist")
     config = settings or get_settings()
-    run_id = document.requested_run_id or analysis_run_id(document_id, config)
+    run_id = (
+        session.info.pop("fixture_run_id", None)
+        or document.requested_run_id
+        or analysis_run_id(document_id, config)
+    )
     run = session.get(AnalysisRunRow, run_id)
     experiment = (
         run.configuration.get("experiment_config") if run is not None else experiment_config(config)
@@ -94,6 +99,31 @@ def generate_document_verdicts(
         )
         evidence = [item.chunk for item in ranked]
         evidence_ids = [_evidence_persistence_id(item) for item in evidence]
+        if run is not None and run.policy_version == PROFILE:
+            outcomes = [
+                result.overall for result in repository.list_numeric_verifications(run_id, claim_id)
+            ]
+            verdict = decide_fixture(outcomes, claim_low_quality=claim.low_quality)
+            repository.store_verdict(
+                run_id=run_id,
+                claim_id=claim_id,
+                verdict=verdict,
+                policy_version=PROFILE,
+                evidence_persistence_ids=evidence_ids,
+                policy_inputs={
+                    "numeric_slot_results": [outcome.value for outcome in outcomes],
+                    "retrieval": [
+                        {
+                            "evidence_id": str(evidence_id),
+                            "rank": item.rank,
+                            "retrieval_rank": item.rank,
+                        }
+                        for item, evidence_id in zip(ranked, evidence_ids)
+                    ],
+                },
+            )
+            results.append(ClaimVerdictResult(claim_id, verdict, evidence))
+            continue
         classifications = (
             _classify_unpersisted_pairs(
                 repository,
@@ -155,6 +185,11 @@ def generate_document_verdicts(
             else any(chunk.anchor.low_quality for chunk in evidence)
         )
         thresholds = DecisionThresholds.from_settings(config)
+        if run is not None and run.configuration.get("threshold_source") == "project":
+            thresholds = DecisionThresholds(**{
+                name: run.configuration[f"policy_{name}"]
+                for name in ("tau_ext", "tau_ret", "tau_e", "tau_c")
+            })
         policy_nli_results = [
             classification
             for classification, score in zip(classifications, reranker_scores)

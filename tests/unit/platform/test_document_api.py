@@ -398,6 +398,16 @@ def test_verdict_readback_includes_scores_numeric_checks_and_anchor_provenance(
         f"{prefix}/documents/{document_id}/claims", params={"status": "Needs Review"}
     )
     assert ledger.json()["claims"][0]["claim_text"] == claim.claim_text
+    overview = client.get(f"{prefix}/projects/{project_id}/overview")
+    assert overview.status_code == 200, overview.text
+    assert overview.json()["claims"] == 1
+    assert overview.json()["needs_review"] == 1
+    explorer = client.get(f"{prefix}/projects/{project_id}/claims")
+    assert explorer.status_code == 200, explorer.text
+    assert explorer.json()["claims"][0]["evidence_locations"][0]["document_id"]
+    evidence = client.get(f"{prefix}/projects/{project_id}/evidence")
+    assert evidence.status_code == 200, evidence.text
+
     trace = client.get(f"{prefix}/claims/{claim_id}").json()
     assert trace["retrieved_evidence"][0]["evidence_text"] == chunk.text
     assert trace["retrieved_evidence"][0]["source_anchor"]["anchor_id"] == chunk.anchor.anchor_id
@@ -528,3 +538,31 @@ def test_workspace_upload_and_project_views(
     assert client.get(path).json()["document_count"] == 1
     native = client.get(f"/api/v1/documents/{doc['document_id']}")
     assert {item["file_type"] for item in native.json()["files"]} == {"pdf", "csv"}
+
+
+
+def test_workspace_delete_hides_processing_project(
+    api_context: tuple[APIRouter, sessionmaker[Session], Settings, UUID],
+) -> None:
+    from worker.orchestration.ingestion import process_next_document
+
+    _, factory, settings, project = api_context
+    client = TestClient(create_app(settings, database_check=lambda: True, session_factory=factory))
+    path = f"/api/v1/workspace/projects/{project}"
+    files = {
+        "pdf_file": ("trial.pdf", b"%PDF-1.7\npaper", "application/pdf"),
+        "csv_file": ("trial.csv", b"accuracy,0.9", "text/csv"),
+    }
+    upload = client.post(path + "/documents", files=files)
+    assert upload.status_code == 202, upload.text
+    document_id = UUID(upload.json()["document_id"])
+    with factory.begin() as session:
+        document = session.get(DocumentRow, document_id)
+        assert document is not None
+        document.status = "processing"
+    assert client.delete(path).status_code == 200
+    assert client.get(path).status_code == 404
+    assert client.get(f"/api/v1/workspace/documents/{document_id}").status_code == 404
+    assert client.get(f"/api/v1/documents/{document_id}").status_code == 404
+    assert client.get("/api/v1/workspace/projects").json()["total"] == 0
+    assert not process_next_document(factory)

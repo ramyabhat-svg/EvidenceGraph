@@ -2,18 +2,18 @@ export const verdicts = [
   'Supported', 'Partially Supported', 'Contradicted', 'Unsupported', 'Needs Review',
 ] as const;
 export type Verdict = typeof verdicts[number];
-export type Project = { project_id: string; name: string; document_count: number };
+export type Project = { project_id: string; name: string; document_count: number; description?: string | null };
 export type Document = {
-  document_id: string; display_name: string; status: 'queued' | 'processing' | 'complete' | 'error';
+  document_id: string; filename?: string; display_name: string; status: 'queued' | 'processing' | 'complete' | 'error';
   created_at: string; claim_count: number | null; progress_message: string; error_message: string | null;
 };
 export type Anchor = {
-  page: number | null; element_type: string; table_id: string | null;
+  page: number | null; element_type: string; anchor_id?: string; table_id: string | null;
   row: number | null; col: number | null; char_start: number | null; char_end: number | null;
 };
 export type Claim = {
   claim_id: string; claim_text: string; claim_type: string; source_anchor: Anchor;
-  extraction_confidence: number; extraction_method: string; verdict_status: Verdict;
+  confidence?: number | null; extraction_confidence: number; extraction_method: string; verdict_status: Verdict;
 };
 export type Review = {
   review_id: string; reviewer_id: string; override_verdict: Verdict;
@@ -23,7 +23,7 @@ export type Trace = Omit<Claim, 'verdict_status'> & {
   document_id: string;
   numeric_slots: Record<string, string | number | boolean | null>[] | null;
   retrieved_evidence: {
-    evidence_id: string; evidence_text: string; source_anchor: Anchor; retrieval_rank: number | null;
+    evidence_id: string; document_id?: string; evidence_text: string; source_anchor: Anchor; retrieval_rank: number | null;
     bm25_score: number | null; bm25_rank?: number | null; dense_score: number | null;
     dense_rank?: number | null; rrf_score?: number | null; reranker_score: number | null;
   }[];
@@ -76,3 +76,19 @@ export function validateFiles(pdf: File, csv?: File): string | undefined {
   if (csv && (!csv.size || csv.size > 5 * 1024 ** 2)) return 'The CSV must be between 1 byte and 5 MB.';
 }
 
+
+export function uploadPaper(path: string, data: FormData, onProgress: (percent: number) => void) {
+  return new Promise<void>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', apiBase + path);
+    xhr.responseType = 'json';
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) onProgress(Math.round(event.loaded / event.total * 100));
+    };
+    xhr.onerror = () => reject(new Error('Connection lost while uploading. Try again.'));
+    xhr.onload = () => xhr.status >= 200 && xhr.status < 300 ? resolve() :
+      reject(new Error(xhr.response?.message ?? xhr.response?.detail?.[0]?.msg ??
+        'Upload failed (' + xhr.status + ').'));
+    xhr.send(data);
+  });
+}

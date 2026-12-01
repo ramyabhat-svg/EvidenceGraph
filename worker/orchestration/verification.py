@@ -5,13 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from domain.schemas import Claim, EvidenceChunk
 from domain_packs.scientific_research.pack import ScientificResearchPack
+from eg_common import __version__
 from eg_common.ids import derive_uuid
 from eg_common.settings import Settings, get_settings
-from persistence.models import AnalysisRunRow, DocumentRow, EvidenceChunkRow
+from persistence.models import AnalysisRunRow, DocumentRow, EvidenceChunkRow, ProjectRow
 from persistence.repositories import (
     PersistenceContractError,
     PersistenceNotFoundError,
@@ -34,6 +36,7 @@ from worker.orchestration.retrieval import (
     retrieve_for_claim,
 )
 from worker.orchestration.run_identity import analysis_run_id, experiment_config
+from worker.orchestration.synthetic_policy import FIXTURE_PAIRS, PROFILE
 from worker.verification.numeric import (
     VALIDATOR_VERSION,
     NumericConfig,
@@ -77,14 +80,38 @@ def verify_and_persist_document_claims(
     session.info["experiment_retrieval"] = experiment.get("retrieval", {})
     use_numeric = experiment.get("verification", {}).get("use_numeric", True)
 
+    fixture_mode = run.policy_version == PROFILE
+    fixture_candidates = []
+    if fixture_mode:
+        session.info["fixture_run_id"] = run_id
+        chunks = [
+            chunk
+            for source_id in run.configuration["evidence_snapshot"]
+            for chunk in repository.get_ingestion_result(UUID(source_id)).chunks
+            if chunk.cells and not chunk.anchor.low_quality
+        ]
+        chunks.sort(
+            key=lambda chunk: (
+                chunk.document_id != document.id,
+                chunk.anchor.anchor_id,
+            )
+        )
+        fixture_candidates = [
+            RankedEvidence(chunk, 1.0, rank) for rank, chunk in enumerate(chunks, 1)
+        ]
+
     output = []
     for claim in claims:
-        ranked = retrieve_for_claim(
-            session,
-            document.project_id,
-            claim,
-            settings=config,
-            embedding_service=embedding_service,
+        ranked = (
+            fixture_candidates
+            if fixture_mode
+            else retrieve_for_claim(
+                session,
+                document.project_id,
+                claim,
+                settings=config,
+                embedding_service=embedding_service,
+            )
         )
         evidence = [item.chunk for item in ranked]
         results = verify_numeric_claim(claim, evidence, numeric_config) if use_numeric else []
@@ -122,14 +149,50 @@ def prepare_analysis_run(
     numeric_config = NumericConfig()
     run_id = document.requested_run_id or analysis_run_id(document.id, config)
     existing = session.get(AnalysisRunRow, run_id)
-    snapshot = existing.configuration.get("evidence_snapshot") if existing is not None else None
-    if existing is not None and snapshot is not None:
-        return existing
-    if snapshot is None:
-        snapshot = project_evidence_snapshot(session, document.project_id)
+    if existing is not None and existing.configuration.get("evidence_snapshot") is not None:
+        if document.requested_run_id is not None:
+            return existing
+    snapshot = project_evidence_snapshot(session, document.project_id)
     snapshot[str(document.id)] = document.file_hash
+    companion = (
+        session.scalar(select(DocumentRow).where(DocumentRow.parent_document_id == document.id))
+        if len(snapshot) == 2 and config.experiment_name is None
+        else None
+    )
+    fixture_mode = (
+        companion is not None
+        and str(companion.id) in snapshot
+        and (document.file_hash, companion.file_hash) in FIXTURE_PAIRS
+    )
+    if fixture_mode:
+        run_id = document.requested_run_id or derive_uuid(document.id, PROFILE)
+        existing = session.get(AnalysisRunRow, run_id)
+    if existing is not None and existing.configuration.get("evidence_snapshot") is not None:
+        return existing
+    project = session.get(ProjectRow, document.project_id)
+    project_thresholds = project.verification_settings if project is not None else None
+    if project_thresholds and not fixture_mode:
+        config = config.model_copy(update=project_thresholds)
     run_configuration = {
+        **({"threshold_source": "project"} if project_thresholds and not fixture_mode else {}),
         "evidence_snapshot": snapshot,
+        "application_version": __version__,
+        "decision_mode": PROFILE if fixture_mode else "engineering",
+        "calibration_status": (
+            "synthetic_only"
+            if fixture_mode
+            else "configured"
+            if all(
+                value is not None
+                for value in (
+                    config.policy_tau_ext,
+                    config.policy_tau_ret,
+                    config.policy_tau_e,
+                    config.policy_tau_c,
+                )
+            )
+            else "thresholds_unset"
+        ),
         "experiment_config": experiment_config(config),
         "retrieval_top_k": config.retrieval_top_k,
         "retrieval_bm25_k1": config.retrieval_bm25_k1,
@@ -152,10 +215,10 @@ def prepare_analysis_run(
             "extractor": EXTRACTOR_VERSION,
             "sentence_model": extractor_model_version(),
             "embedding": f"{EMBEDDING_MODEL_ID}@{EMBEDDING_MODEL_REVISION}",
-            "nli": f"{NLI_MODEL_ID}@{NLI_MODEL_REVISION}",
-            "reranker": f"{RERANKER_MODEL_ID}@{RERANKER_MODEL_REVISION}",
+            "nli": None if fixture_mode else f"{NLI_MODEL_ID}@{NLI_MODEL_REVISION}",
+            "reranker": None if fixture_mode else f"{RERANKER_MODEL_ID}@{RERANKER_MODEL_REVISION}",
         },
-        policy_version=POLICY_VERSION,
+        policy_version=PROFILE if fixture_mode else POLICY_VERSION,
     )
 
 

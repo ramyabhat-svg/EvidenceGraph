@@ -211,6 +211,12 @@ def _entity_matches(text: str) -> list[tuple[int, int, str]]:
 
 def _entity_at(text: str, position: int) -> str | None:
     """Associate a number with a nearby explicit entity name only."""
+    subject = re.search(
+        r"\b([A-Z][a-z0-9]+[A-Z][\w-]*)\s+(?i:achieved|reached|reported|obtained)\b",
+        text[:position],
+    )
+    if subject:
+        return canonical_entity(subject.group(1))
     matches = _entity_matches(text)
     if not matches:
         return _entity(text)
@@ -231,6 +237,10 @@ def _comparison_basis(text: str, position: int) -> str | None:
     for comparator in _COMPARATOR.finditer(text):
         if comparator.start() < position:
             continue
+        between = text[position:comparator.start()]
+        next_clause = re.search(r"\b(?:and|while|whereas)\b", between, re.I)
+        if next_clause and MENTION.search(between, next_clause.end()):
+            return None
         tail = text[comparator.end():]
         tail = re.split(r"[,;.!?]", tail, maxsplit=1)[0]
         tail = re.sub(
@@ -421,6 +431,8 @@ def _dataset(text: str) -> str | None:
         r"\bon\s+(?:the\s+)?([A-Z][\w.-]*(?:\s+[A-Z][\w.-]*){0,3})\s+dataset\b",
         text,
     )
+    if match is None:
+        match = re.search(r"\bon\s+([A-Z][\w]*-[\w-]+)(?=\s+and\b|[.,;]|$)", text)
     return match.group(1).strip() if match else None
 
 

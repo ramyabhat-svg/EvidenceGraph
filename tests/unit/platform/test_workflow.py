@@ -46,7 +46,10 @@ def test_document_workflow(tmp_path, monkeypatch) -> None:
     assert client.get(document_url).json()["status"] == "complete"
     claims_url = f"{document_url}/claims"
     result = client.get(claims_url, params={"status": "Needs Review", "page_size": 1}).json()
-    assert result["total"] == 2
+    assert result["total"] == 1
+    supported = client.get(claims_url, params={"status": "Supported"}).json()
+    assert supported["total"] == 1
+    assert supported["claims"][0]["claim_text"] == "Model A achieves 91% accuracy."
     assert len(result["claims"]) == 1
     assert client.get(claims_url, params={"status": "Processing Error"}).status_code == 400
     claim_id = result["claims"][0]["claim_id"]
@@ -73,7 +76,7 @@ def test_document_workflow(tmp_path, monkeypatch) -> None:
     assert client.post(f"{document_url}/analyze").status_code == 202
     assert process_next(factory, settings)
     assert client.get(claim_url).json()["verdict"]["run_id"] != run_id
-    assert client.get(report_url).json()["claims"][0]["claim_id"] == claim_id
+    assert claim_id in {claim["claim_id"] for claim in client.get(report_url).json()["claims"]}
 
     annotations = tmp_path / "dev.jsonl"
     record = {"annotation_id": "ann-test-fixture", "claim_id": claim_id, "split": "dev",

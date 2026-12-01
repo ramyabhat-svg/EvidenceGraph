@@ -69,8 +69,11 @@ class ProjectRow(Base):
 
     __tablename__ = "projects"
 
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     name: Mapped[str | None] = mapped_column(String(255))
     description: Mapped[str | None] = mapped_column(Text)
+    verification_settings: Mapped[dict[str, float] | None] = mapped_column(JSON_VALUE)
     created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

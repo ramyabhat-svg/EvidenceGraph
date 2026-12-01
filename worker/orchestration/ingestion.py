@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from domain.schemas import IngestionResult
 from eg_common.logging import log_event
 from eg_common.settings import Settings, get_settings
-from persistence.models import AnalysisRunRow, DocumentRow
+from persistence.models import AnalysisRunRow, DocumentRow, ProjectRow
 from persistence.repositories import PersistenceNotFoundError, PersistenceRepository
 from worker.ingestion.csv_parser import ingest_csv
 from worker.ingestion.pdf_parser import ScannedPdfError, ingest_pdf
@@ -126,6 +126,9 @@ def process_next_document(
             .where(
                 (DocumentRow.status == "queued") | (DocumentRow.available_at <= now),
                 ~unfinished_companion,
+                select(ProjectRow.id)
+                .where(ProjectRow.id == DocumentRow.project_id, ProjectRow.deleted_at.is_(None))
+                .exists(),
             )
             .order_by(DocumentRow.id)
             .with_for_update(skip_locked=True)
@@ -165,6 +168,9 @@ def process_next_document(
         with session_factory() as session, session.begin():
             owner = session.get(DocumentRow, document_id, with_for_update=True)
             if owner is None or owner.attempts != attempt or owner.status != "processing":
+                return True
+            project = session.get(ProjectRow, owner.project_id)
+            if project is None or project.deleted_at is not None:
                 return True
             owner.available_at = None
             persisted_run = session.get(AnalysisRunRow, run_id) if run_id is not None else None

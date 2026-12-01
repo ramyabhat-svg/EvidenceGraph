@@ -50,6 +50,11 @@ _UPLOAD_BLOCK_SIZE = 64 * 1024
 _PDF_HEADER_WINDOW = 1024
 
 
+def _active_project(session: Session, project_id: UUID) -> bool:
+    project = session.get(ProjectRow, project_id)
+    return project is not None and project.deleted_at is None
+
+
 def create_document_router(
     settings: Settings,
     session_factory: sessionmaker[Session],
@@ -95,7 +100,7 @@ def create_document_router(
             )
 
         with session_factory() as session:
-            if session.get(ProjectRow, project_id) is None:
+            if not _active_project(session, project_id):
                 raise NotFoundError("The requested project was not found.")
             if file_type == "csv" and _companion_csv_exists(
                 session, parent_document_id
@@ -117,7 +122,7 @@ def create_document_router(
         try:
             with session_factory() as session, session.begin():
                 repository = PersistenceRepository(session)
-                if session.get(ProjectRow, project_id) is None:
+                if not _active_project(session, project_id):
                     raise PersistenceNotFoundError(f"project {project_id} does not exist")
                 if parent_document_id is not None:
                     parent = session.get(DocumentRow, parent_document_id, with_for_update=True)
@@ -216,6 +221,8 @@ def create_document_router(
             )
             ordered_files = sorted(files, key=lambda row: (row.file_type != "pdf", str(row.id)))
             pdf = ordered_files[0]
+            if not _active_project(session, pdf.project_id):
+                raise NotFoundError("The requested document was not found.")
             pending_retry = any(
                 row.status == "error" and row.available_at is not None for row in ordered_files
             )
@@ -268,6 +275,9 @@ def create_document_router(
         with session_factory() as session:
             run = session.get(AnalysisRunRow, run_id)
             if run is None:
+                raise NotFoundError("The requested analysis run was not found.")
+            document = session.get(DocumentRow, run.document_id)
+            if document is None or not _active_project(session, document.project_id):
                 raise NotFoundError("The requested analysis run was not found.")
             repository = PersistenceRepository(session)
             verdicts = repository.list_verdicts(run_id)
