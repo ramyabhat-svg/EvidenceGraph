@@ -171,7 +171,7 @@ class PersistenceRepository:
         if file_type == "csv":
             if parent_document_id is None:
                 raise PersistenceContractError("CSV documents require a parent PDF")
-            parent = self._session.get(DocumentRow, parent_document_id)
+            parent = self._session.get(DocumentRow, parent_document_id, with_for_update=True)
             if parent is None or parent.project_id != project_id or parent.file_type != "pdf":
                 raise PersistenceContractError("CSV parent must be a PDF in the same project")
             existing_csv_id = self._session.scalar(
@@ -503,7 +503,11 @@ class PersistenceRepository:
             )
             for check_index, (source_chunk_id, check) in enumerate(result.per_evidence):
                 evidence_id = (
-                    evidence_persistence_ids.get(source_chunk_id)
+                    derive_uuid(
+                        result.evidence_documents[check_index], "evidence_chunk", source_chunk_id
+                    )
+                    if result.evidence_documents
+                    else evidence_persistence_ids.get(source_chunk_id)
                     if isinstance(evidence_persistence_ids, Mapping)
                     else evidence_persistence_ids[check_index]
                     if check_index < len(evidence_persistence_ids)
@@ -606,9 +610,7 @@ class PersistenceRepository:
                     "NLI scores must be finite values between zero and one"
                 )
             values = {
-                "id": derive_uuid(
-                    run_id, claim_id, evidence.id, "nli", model_revision
-                ),
+                "id": derive_uuid(run_id, claim_id, evidence.id, "nli", model_revision),
                 "run_id": run_id,
                 "claim_id": claim_id,
                 "evidence_chunk_id": evidence.id,

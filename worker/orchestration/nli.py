@@ -22,9 +22,7 @@ class NLIInferenceError(RuntimeError):
 class NLIService(Protocol):
     """Classify retrieved claim-evidence pairs without hosted services."""
 
-    def classify_pairs(
-        self, pairs: Sequence[tuple[str, str]]
-    ) -> list[NLIClassification]:
+    def classify_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[NLIClassification]:
         """Return one three-way distribution per premise-hypothesis pair."""
 
 
@@ -38,13 +36,13 @@ class LocalCPUNLIService:
         self._batch_size = batch_size
         self._model = model
 
-    def classify_pairs(
-        self, pairs: Sequence[tuple[str, str]]
-    ) -> list[NLIClassification]:
+    def classify_pairs(self, pairs: Sequence[tuple[str, str]]) -> list[NLIClassification]:
         """Infer normalized contradiction, entailment and neutral scores on CPU."""
         if not pairs:
             return []
-        model = self._model or self._load_model()
+        if self._model is None:
+            self._model = self._load_model()
+        model = self._model
         try:
             raw = model.predict(
                 list(pairs),
@@ -91,8 +89,7 @@ class LocalCPUNLIService:
             return {label: index for index, label in enumerate(_LABELS)}
         try:
             mapping = {
-                NLILabel(str(label).casefold()): int(index)
-                for index, label in id_to_label.items()
+                NLILabel(str(label).casefold()): int(index) for index, label in id_to_label.items()
             }
         except ValueError as exc:
             raise NLIInferenceError("pinned NLI model has unexpected labels") from exc
@@ -143,9 +140,7 @@ def _evidence_context(chunk: EvidenceChunk) -> str:
     if chunk.headers:
         parts.append("Headers: " + " | ".join(chunk.headers))
     if chunk.cells:
-        cell_context = " | ".join(
-            f"{key}: {value}" for key, value in chunk.cells.items()
-        )
+        cell_context = " | ".join(f"{key}: {value}" for key, value in chunk.cells.items())
         parts.append("Cells: " + cell_context)
     return "\n".join(parts)
 
@@ -162,10 +157,7 @@ def _classification_from_logits(
     maximum = max(values)
     exponentials = [math.exp(value - maximum) for value in values]
     denominator = sum(exponentials)
-    scores = {
-        label: exponentials[index] / denominator
-        for label, index in label_indexes.items()
-    }
+    scores = {label: exponentials[index] / denominator for label, index in label_indexes.items()}
     label = max(scores, key=scores.__getitem__)
     return NLIClassification(
         label=label,

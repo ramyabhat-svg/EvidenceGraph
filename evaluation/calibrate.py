@@ -11,14 +11,20 @@ from domain.entities import NLIClassification, NLILabel, VerdictStatus
 from domain.schemas import CheckResult
 from evaluation.datasets.builder import read_jsonl, validate_splits
 from evaluation.metrics.scoring import VERDICTS, classification
-from worker.orchestration.decision_policy import POLICY_VERSION, DecisionThresholds, decide_verdict
+from worker.orchestration.decision_policy import (
+    POLICY_VERSION,
+    DecisionThresholds,
+    decide_verdict,
+    meets_relevance_threshold,
+)
 from worker.verification.numeric import SlotVerification
 
 THRESHOLDS = ("tau_ext", "tau_ret", "tau_e", "tau_c")
 
 
-def policy_inputs(row):
+def policy_inputs(row, tau_ret=None):
     """Decode per-claim stage outputs needed by the ordered decision policy."""
+    scores = {item["evidence_id"]: item["reranker_score"] for item in row.get("retrieval", [])}
     return {
         "extraction_confidence": row["extraction_confidence"],
         "claim_low_quality": row["claim_low_quality"],
@@ -29,7 +35,8 @@ def policy_inputs(row):
             SlotVerification(index, CheckResult(status), "persisted", [])
             for index, status in zip(
                 row.get("numeric_slot_indices", range(len(row["numeric_slot_results"]))),
-                row["numeric_slot_results"], strict=True,
+                row["numeric_slot_results"],
+                strict=True,
             )
         ],
         "nli_results": [
@@ -40,6 +47,8 @@ def policy_inputs(row):
                 neutral_score=result["neutral_score"],
             )
             for result in row["nli_results"]
+            if "retrieval" not in row
+            or meets_relevance_threshold(scores[result["evidence_id"]], tau_ret)
         ],
         "part_outcomes": [VerdictStatus(status) for status in row.get("part_outcomes", [])],
     }
@@ -59,20 +68,36 @@ def fit(annotations, inputs, grid):
     if set(grid) != set(THRESHOLDS) or any(not grid[name] for name in THRESHOLDS):
         raise ValueError("Specify candidate values for all four thresholds.")
     candidates = [sorted(set(grid[name])) for name in THRESHOLDS]
-    if any(any(type(value) not in (float, int) or not 0 <= value <= 1 for value in values)
-           for values in candidates):
+    if any(
+        any(type(value) not in (float, int) or not 0 <= value <= 1 for value in values)
+        for values in candidates
+    ):
         raise ValueError("Threshold candidates must be numbers between zero and one.")
 
-    stage_inputs = [(gold[claim_id], policy_inputs(raw_inputs[claim_id]))
-                    for claim_id in sorted(gold)]
+    stage_inputs = [(gold[claim_id], raw_inputs[claim_id]) for claim_id in sorted(gold)]
+    for _, row in stage_inputs:
+        if "expected_verdict" in row:
+            original = DecisionThresholds(**row["thresholds"])
+            replay = decide_verdict(thresholds=original, **policy_inputs(row, original.tau_ret))
+            if (replay.status.value, replay.reason) != (
+                row["expected_verdict"],
+                row["expected_reason"],
+            ):
+                raise ValueError(
+                    f"Policy replay differs from the stored verdict for {row['claim_id']}."
+                )
     best = None
     tested = 0
     for values in product(*candidates):
         tested += 1
         selected = dict(zip(THRESHOLDS, values))
         thresholds = DecisionThresholds(**selected)
-        predicted = [decide_verdict(thresholds=thresholds, **row).status.value
-                     for _, row in stage_inputs]
+        predicted = [
+            decide_verdict(
+                thresholds=thresholds, **policy_inputs(row, thresholds.tau_ret)
+            ).status.value
+            for _, row in stage_inputs
+        ]
         pairs = list(zip((label for label, _ in stage_inputs), predicted))
         scores = classification(pairs)
         coverage = 1 - predicted.count("Needs Review") / len(predicted)

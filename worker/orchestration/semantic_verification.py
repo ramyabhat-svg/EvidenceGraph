@@ -2,21 +2,22 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from domain.entities import NLIClassification, PersistedNLIResult, Verdict
-from domain.schemas import Claim, EvidenceChunk
+from domain.entities import NLIClassification, PersistedNLIResult, Verdict, VerdictStatus
+from domain.schemas import CheckResult, Claim, EvidenceChunk
 from eg_common.ids import derive_uuid
 from eg_common.settings import Settings, get_settings
-from persistence.models import DocumentRow
+from persistence.models import AnalysisRunRow, DocumentRow
 from persistence.repositories import PersistenceNotFoundError, PersistenceRepository
 from worker.orchestration.decision_policy import (
     POLICY_VERSION,
     DecisionThresholds,
     decide_verdict,
+    meets_relevance_threshold,
 )
 from worker.orchestration.embeddings import EmbeddingService
 from worker.orchestration.nli import (
@@ -32,7 +33,7 @@ from worker.orchestration.reranking import (
     get_reranker_service,
 )
 from worker.orchestration.retrieval import retrieve_for_claim
-from worker.orchestration.run_identity import analysis_run_id
+from worker.orchestration.run_identity import analysis_run_id, experiment_config
 from worker.orchestration.verification import ClaimNumericVerification
 from worker.verification.numeric import SlotVerification
 
@@ -61,16 +62,21 @@ def generate_document_verdicts(
     if document is None:
         raise PersistenceNotFoundError(f"document {document_id} does not exist")
     config = settings or get_settings()
-    run_id = analysis_run_id(document_id, config)
+    run_id = document.requested_run_id or analysis_run_id(document_id, config)
+    run = session.get(AnalysisRunRow, run_id)
+    experiment = (
+        run.configuration.get("experiment_config") if run is not None else experiment_config(config)
+    ) or {}
+    retrieval_options = experiment.get("retrieval", {})
+    use_reranker = retrieval_options.get("use_reranker", True)
+    use_nli = experiment.get("verification", {}).get("use_nli", True)
+    disable_abstention = experiment.get("policy", {}).get("disable_abstention", False)
     repository = PersistenceRepository(session)
     claims = repository.list_claims(document_id)
     if not claims:
         return []
 
-    numeric_by_claim = {
-        output.claim_id: output
-        for output in numeric_outputs or []
-    }
+    numeric_by_claim = {output.claim_id: output for output in numeric_outputs or []}
     results: list[ClaimVerdictResult] = []
     for claim in claims:
         claim_id = _claim_persistence_id(claim)
@@ -88,14 +94,18 @@ def generate_document_verdicts(
         )
         evidence = [item.chunk for item in ranked]
         evidence_ids = [_evidence_persistence_id(item) for item in evidence]
-        classifications = _classify_unpersisted_pairs(
-            repository,
-            run_id,
-            claim_id,
-            claim,
-            evidence,
-            evidence_ids,
-            nli_service,
+        classifications = (
+            _classify_unpersisted_pairs(
+                repository,
+                run_id,
+                claim_id,
+                claim,
+                evidence,
+                evidence_ids,
+                nli_service,
+            )
+            if use_nli
+            else []
         )
         repository.store_nli_results(
             run_id=run_id,
@@ -112,14 +122,18 @@ def generate_document_verdicts(
             run_id,
             claim_id,
         )
-        reranker_scores = _score_unpersisted_pairs(
-            repository,
-            run_id,
-            claim_id,
-            claim,
-            evidence,
-            evidence_ids,
-            reranker,
+        reranker_scores = (
+            _score_unpersisted_pairs(
+                repository,
+                run_id,
+                claim_id,
+                claim,
+                evidence,
+                evidence_ids,
+                reranker,
+            )
+            if use_reranker
+            else [1.0] * len(evidence)
         )
         order = sorted(
             range(len(evidence)),
@@ -131,7 +145,7 @@ def generate_document_verdicts(
         )
         evidence = [evidence[index] for index in order]
         evidence_ids = [evidence_ids[index] for index in order]
-        classifications = [classifications[index] for index in order]
+        classifications = [classifications[index] for index in order] if use_nli else []
         ranked = [ranked[index] for index in order]
         reranker_scores = [reranker_scores[index] for index in order]
         best_reranker_score = max(reranker_scores) if reranker_scores else None
@@ -141,14 +155,25 @@ def generate_document_verdicts(
             else any(chunk.anchor.low_quality for chunk in evidence)
         )
         thresholds = DecisionThresholds.from_settings(config)
-        policy_nli_results = (
-            [
-                classification
-                for classification, score in zip(classifications, reranker_scores)
-                if thresholds.tau_ret is not None and score >= thresholds.tau_ret
-            ]
-            if thresholds.tau_ret is not None
-            else classifications
+        policy_nli_results = [
+            classification
+            for classification, score in zip(classifications, reranker_scores)
+            if meets_relevance_threshold(score, thresholds.tau_ret)
+        ]
+        threshold_names = ("tau_ext", "tau_ret", "tau_e", "tau_c")
+        if disable_abstention and any(getattr(thresholds, key) is None for key in threshold_names):
+            raise ValueError("The no-abstention experiment requires calibrated thresholds.")
+        if not use_reranker:
+            thresholds = replace(thresholds, tau_ret=0.0)
+        statuses = {
+            CheckResult.MATCH: VerdictStatus.SUPPORTED,
+            CheckResult.MISMATCH: VerdictStatus.CONTRADICTED,
+            CheckResult.INCOMPARABLE: VerdictStatus.NEEDS_REVIEW,
+        }
+        part_outcomes = (
+            [statuses[result.overall] for result in numeric_results if result.overall in statuses]
+            if len(numeric_results) > 1
+            else []
         )
         verdict = decide_verdict(
             extraction_confidence=claim.extraction_confidence,
@@ -159,7 +184,14 @@ def generate_document_verdicts(
             best_reranker_score=best_reranker_score,
             thresholds=thresholds,
             retrieval_empty=not evidence,
+            part_outcomes=part_outcomes,
         )
+        if disable_abstention and verdict.status == VerdictStatus.NEEDS_REVIEW:
+            verdict = replace(
+                verdict,
+                status=VerdictStatus.UNSUPPORTED,
+                reason=f"abstention_disabled:{verdict.reason}",
+            )
         repository.store_verdict(
             run_id=run_id,
             claim_id=claim_id,
@@ -183,11 +215,11 @@ def generate_document_verdicts(
                 "policy_nli_evidence_ids": [
                     str(evidence_id)
                     for evidence_id, score in zip(evidence_ids, reranker_scores)
-                    if thresholds.tau_ret is not None and score >= thresholds.tau_ret
+                    if meets_relevance_threshold(score, thresholds.tau_ret)
                 ],
                 "best_reranker_score": best_reranker_score,
                 "thresholds": asdict(thresholds),
-                "part_outcomes": [],
+                "part_outcomes": [status.value for status in part_outcomes],
                 "retrieval_empty": not evidence,
                 "retrieval": [
                     {
@@ -236,8 +268,7 @@ def _score_unpersisted_pairs(
         if len(scores) != len(missing_indexes):
             raise ValueError("reranker must return one score for every retrieved item")
         new_results = [
-            (evidence_ids[index], score)
-            for index, score in zip(missing_indexes, scores)
+            (evidence_ids[index], score) for index, score in zip(missing_indexes, scores)
         ]
         repository.store_reranker_results(
             run_id=run_id,
@@ -261,10 +292,7 @@ def _classify_unpersisted_pairs(
 ) -> list[NLIClassification]:
     """Reuse exact prior pair outputs and infer only evidence pairs not yet persisted."""
     existing = repository.list_nli_results(run_id, claim_id)
-    existing_by_evidence = {
-        item.evidence_chunk_id: item.classification
-        for item in existing
-    }
+    existing_by_evidence = {item.evidence_chunk_id: item.classification for item in existing}
     missing_indexes = [
         index
         for index, evidence_id in enumerate(evidence_ids)
@@ -272,10 +300,7 @@ def _classify_unpersisted_pairs(
     ]
     missing_evidence = [evidence[index] for index in missing_indexes]
     inferred = classify_claim_evidence(claim, missing_evidence, service=nli_service)
-    classifications = [
-        existing_by_evidence.get(evidence_id)
-        for evidence_id in evidence_ids
-    ]
+    classifications = [existing_by_evidence.get(evidence_id) for evidence_id in evidence_ids]
     for index, classification in zip(missing_indexes, inferred):
         classifications[index] = classification
     if any(result is None for result in classifications):

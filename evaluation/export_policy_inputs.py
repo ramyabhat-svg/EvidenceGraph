@@ -12,7 +12,12 @@ from persistence.models import AnalysisRunRow, DocumentRow, VerdictRow
 from persistence.session import get_session_factory
 
 
-def export_dev_inputs(session: Session, run_id: UUID) -> list[dict[str, object]]:
+def export_dev_inputs(
+    session: Session,
+    run_id: UUID,
+    *,
+    split_manifest: dict[str, str] | None = None,
+) -> list[dict[str, object]]:
     """Read a complete snapshot for a run; reject historical or partial captures."""
     run = session.get(AnalysisRunRow, run_id)
     if run is None:
@@ -20,6 +25,14 @@ def export_dev_inputs(session: Session, run_id: UUID) -> list[dict[str, object]]
     document = session.get(DocumentRow, run.document_id)
     if document is None or document.status != "complete":
         raise ValueError("The run's document must be complete.")
+    if split_manifest is not None:
+        snapshot = run.configuration.get("evidence_snapshot")
+        if (
+            split_manifest.get(document.file_hash) != "dev"
+            or not snapshot
+            or any(split_manifest.get(file_hash) != "dev" for file_hash in snapshot.values())
+        ):
+            raise ValueError("The run and every evidence file must belong to the frozen dev split.")
     verdicts = session.scalars(
         select(VerdictRow).where(VerdictRow.run_id == run_id).order_by(VerdictRow.claim_id)
     ).all()
@@ -33,6 +46,8 @@ def export_dev_inputs(session: Session, run_id: UUID) -> list[dict[str, object]]
             "pdf_sha256": document.file_hash,
             "analysis_run_id": str(run_id),
             "policy_version": row.policy_version,
+            "expected_verdict": row.status,
+            "expected_reason": row.reason,
             "split": "dev",
         }
         for row in verdicts
@@ -45,9 +60,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev-run-id", required=True, type=UUID)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--split-manifest",
+        required=True,
+        type=Path,
+        help="Frozen JSON mapping each PDF or CSV SHA-256 to its split.",
+    )
     args = parser.parse_args()
+    manifest = json.loads(args.split_manifest.read_text(encoding="utf8"))
     with get_session_factory()() as session:
-        rows = export_dev_inputs(session, args.dev_run_id)
+        rows = export_dev_inputs(session, args.dev_run_id, split_manifest=manifest)
     with args.output.open("x", encoding="utf-8") as destination:
         for row in rows:
             destination.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")

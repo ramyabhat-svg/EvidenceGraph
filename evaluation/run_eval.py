@@ -41,12 +41,18 @@ def main(argv=None):
         action="store_true",
         help="Score native API snapshots as dev diagnostics.",
     )
+    parser.add_argument("--split-manifest", type=Path)
     parser.add_argument("--confirm-final-test", action="store_true")
     args = parser.parse_args(argv)
     if args.split == "test" and (
-        not args.confirm_final_test or args.allow_fallback or args.experiment != "full_system"
+        not args.confirm_final_test
+        or not args.split_manifest
+        or args.allow_fallback
+        or args.experiment != "full_system"
     ):
-        parser.error("Final test requires the full system and explicit authorization.")
+        parser.error(
+            "Final test requires the full system, a frozen split manifest, and authorization."
+        )
     if args.engineering_verdicts and (
         args.split != "dev" or args.experiment != "full_system" or args.allow_fallback
     ):
@@ -67,10 +73,15 @@ def main(argv=None):
     config = read(config_path)
     if config["experiment_name"] != args.experiment:
         parser.error("Experiment and config disagree.")
+    manifest = read(args.split_manifest) if args.split_manifest is not None else None
     traces = []
     sources = []
     for path in args.report:
         report = read(path)
+        if manifest is not None:
+            hashes = report.get("evidence_snapshot")
+            if not hashes or any(manifest.get(digest) != args.split for digest in hashes.values()):
+                parser.error("Report evidence must all belong to the requested frozen split.")
         if args.engineering_verdicts:
             run_id, native_traces = normalize_run(report)
             if any(source["run_id"] == run_id for source in sources):

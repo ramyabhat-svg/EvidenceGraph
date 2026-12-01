@@ -407,6 +407,7 @@ def test_verdict_readback_includes_scores_numeric_checks_and_anchor_provenance(
         f"{prefix}/claims/{claim_id}/reviews",
         json={
             "reviewer_id": "reader",
+            "run_id": str(run_id),
             "override_verdict": "Supported",
             "note": "<script>review</script>",
         },
@@ -438,6 +439,22 @@ def test_verdict_readback_includes_scores_numeric_checks_and_anchor_provenance(
         _handler(router, "get_analysis_run_verdicts")(uuid4())
     assert missing.value.code == "not_found"
     assert missing.value.http_status == 404
+
+    with factory.begin() as session:
+        document = session.get(DocumentRow, document_id)
+        assert document is not None
+        document.status = "complete"
+    rerun = client.post(
+        f"{prefix}/documents/{document_id}/analyze", json={"experiment_name": "baseline_bm25_nli"}
+    )
+    assert rerun.status_code == 202
+    rerun_id = rerun.json()["run_id"]
+    assert rerun_id != str(run_id)
+    queued = client.get(f"{prefix}/runs/{rerun_id}").json()
+    assert queued["status"] == "queued"
+    assert queued["experiment_config"]["retrieval"]["use_dense"] is False
+    old_report = client.get(f"{prefix}/runs/{run_id}/report").json()
+    assert old_report["claims"][0]["review_history"][0]["review_id"] == event.json()["review_id"]
 
 
 def test_upload_database_failure_removes_durable_file(

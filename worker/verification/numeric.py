@@ -33,6 +33,7 @@ class SlotVerification:
     reason: str
     per_evidence: list[tuple[UUID, NumericCheck]]
     trace: list[str] = field(default_factory=list)
+    evidence_documents: list[UUID] = field(default_factory=list)
 
 
 def _norm(value: str | None) -> str | None:
@@ -237,6 +238,7 @@ def verify_numeric_claim(
             continue
 
         comparisons = []
+        documents = []
         evidence_slots_by_chunk: list[tuple[EvidenceChunk, NumericSlots]] = []
 
         for chunk in evidence_chunks:
@@ -250,15 +252,16 @@ def verify_numeric_claim(
                     config,
                 )
 
+                documents.append(chunk.document_id)
                 comparisons.append((chunk.chunk_id, check))
 
         derived = _verify_explicit_difference(
             claim_slot, evidence_slots_by_chunk, config
         )
         aggregate_trace: list[str] = []
-        if derived is not None:
-            derived_check, support = derived
-            comparisons.extend((chunk_id, derived_check) for chunk_id in support)
+        for derived_check, support in derived:
+            comparisons.extend((chunk_id, derived_check) for _, chunk_id in support)
+            documents.extend(document_id for document_id, _ in support)
             aggregate_trace.extend(derived_check.trace)
 
         if not comparisons:
@@ -313,6 +316,7 @@ def verify_numeric_claim(
                 overall=overall,
                 reason=reason,
                 per_evidence=comparisons,
+                evidence_documents=documents,
                 trace=aggregate_trace,
             )
         )
@@ -324,7 +328,7 @@ def _verify_explicit_difference(
     claim: NumericSlots,
     evidence: list[tuple[EvidenceChunk, NumericSlots]],
     config: NumericConfig,
-) -> tuple[NumericCheck, list[UUID]] | None:
+) -> list[tuple[NumericCheck, list[tuple[UUID, UUID]]]]:
     """Derive an explicit difference only from context-compatible endpoint values."""
     if (
         claim.value is None
@@ -333,7 +337,7 @@ def _verify_explicit_difference(
         or claim.metric is None
         or claim.difference_kind is None
     ):
-        return None
+        return []
     current_entity = _norm(claim.entity)
     baseline_entity = _norm(claim.comparison_basis)
     candidates: list[tuple[EvidenceChunk, NumericSlots]] = []
@@ -347,6 +351,9 @@ def _verify_explicit_difference(
             continue
         candidates.append((chunk, slot))
 
+    candidates.sort(key=lambda item: (str(item[0].document_id), str(item[0].chunk_id),
+                                      item[1].value or Decimal(0)))
+    results = []
     for current_chunk, current in candidates:
         if _norm(current.entity) != current_entity:
             continue
@@ -387,5 +394,7 @@ def _verify_explicit_difference(
                 f"Derived {claim.difference_kind} difference from {current.value} "
                 f"({current.entity}) and {baseline.value} ({baseline.entity})",
             )
-            return check, list(dict.fromkeys((current_chunk.chunk_id, baseline_chunk.chunk_id)))
-    return None
+            results.append((check, list(dict.fromkeys(
+                (chunk.document_id, chunk.chunk_id) for chunk in (current_chunk, baseline_chunk)
+            ))))
+    return results

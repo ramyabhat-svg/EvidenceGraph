@@ -42,7 +42,9 @@ class SentenceTransformerEmbeddingService:
         """Encode a batch on CPU and reject vectors that violate the pinned model shape."""
         if not texts:
             return []
-        model = self._model or self._load_model()
+        if self._model is None:
+            self._model = self._load_model()
+        model = self._model
         try:
             encoded = model.encode(
                 texts,
@@ -58,8 +60,7 @@ class SentenceTransformerEmbeddingService:
         raw_vectors = encoded.tolist() if hasattr(encoded, "tolist") else encoded
         vectors = [[float(value) for value in vector] for vector in raw_vectors]
         if len(vectors) != len(texts) or any(
-            len(vector) != EMBEDDING_DIMENSION
-            or any(not math.isfinite(value) for value in vector)
+            len(vector) != EMBEDDING_DIMENSION or any(not math.isfinite(value) for value in vector)
             for vector in vectors
         ):
             raise EmbeddingGenerationError("local embedding output has an invalid shape")

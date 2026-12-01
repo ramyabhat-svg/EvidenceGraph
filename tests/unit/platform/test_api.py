@@ -149,6 +149,7 @@ def test_api_routes_use_versioned_prefix_except_health_alias() -> None:
         "/api/v1/workspace/projects/{project_id}/runs",
         "/api/v1/workspace/documents/{document_id}",
         "/api/v1/workspace/documents/{document_id}/claims",
+        "/api/v1/workspace/documents/{document_id}/analyze",
         "/api/v1/workspace/claims/{claim_id}",
         "/api/v1/workspace/claims/{claim_id}/reviews",
         "/api/v1/workspace/runs/{run_id}",

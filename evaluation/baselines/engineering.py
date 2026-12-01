@@ -18,6 +18,7 @@ def normalize_run(payload):
             table = anchor["table_index"]
             evidence.append({
                 "evidence_id": evidence_id, "retrieval_rank": rank,
+                "document_id": anchor.get("document_id"),
                 "source_anchor": {
                     "element_type": anchor["kind"], "page": anchor["page"],
                     "table_id": None if table is None else f"table-{table}",

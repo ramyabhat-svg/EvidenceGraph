@@ -49,6 +49,11 @@ class DecisionThresholds:
         )
 
 
+def meets_relevance_threshold(score: float, threshold: float | None) -> bool:
+    """Use the same candidate eligibility rule during live runs and replay."""
+    return threshold is None or score >= threshold
+
+
 def decide_verdict(
     *,
     extraction_confidence: float,
@@ -89,10 +94,21 @@ def decide_verdict(
         )
 
     numeric_status = _aggregate_numeric_results(numeric_results)
+    if (
+        best_reranker_score is not None
+        and thresholds.tau_ret is not None
+        and best_reranker_score >= thresholds.tau_ret
+        and _mixed_part_outcomes(part_outcomes)
+    ):
+        return Verdict(
+            status=VerdictStatus.PARTIALLY_SUPPORTED,
+            confidence=None,
+            reason="mixed_part_support",
+            explanation=("claim_parts_have_mixed_support",),
+        )
+
     mismatches = [
-        result.slot_index
-        for result in numeric_results
-        if result.overall is CheckResult.MISMATCH
+        result.slot_index for result in numeric_results if result.overall is CheckResult.MISMATCH
     ]
     if mismatches:
         return Verdict(
@@ -129,14 +145,6 @@ def decide_verdict(
             explanation=("no_relevant_evidence_by_reranker",),
         )
 
-    if _mixed_part_outcomes(part_outcomes):
-        return Verdict(
-            status=VerdictStatus.PARTIALLY_SUPPORTED,
-            confidence=None,
-            reason="mixed_part_support",
-            explanation=("claim_parts_have_mixed_support",),
-        )
-
     if numeric_status is CheckResult.MATCH:
         if not nli_results:
             return _needs_review("nli_result_missing")
@@ -163,9 +171,7 @@ def decide_verdict(
     max_entailment = max(item.entailment_score for item in nli_results)
     max_contradiction = max(item.contradiction_score for item in nli_results)
     entailment_met = thresholds.tau_e is not None and max_entailment >= thresholds.tau_e
-    contradiction_met = (
-        thresholds.tau_c is not None and max_contradiction >= thresholds.tau_c
-    )
+    contradiction_met = thresholds.tau_c is not None and max_contradiction >= thresholds.tau_c
     if entailment_met and contradiction_met:
         return _needs_review("conflicting_nli_evidence")
     if entailment_met:
@@ -230,12 +236,8 @@ def _aggregate_numeric_results(
 
 def _mixed_part_outcomes(outcomes: Sequence[VerdictStatus]) -> bool:
     """Recognize partially supported multi-part claims after rule 7's component outcomes."""
-    return (
-        VerdictStatus.SUPPORTED in outcomes
-        and any(
-            outcome in {VerdictStatus.UNSUPPORTED, VerdictStatus.NEEDS_REVIEW}
-            for outcome in outcomes
-        )
+    return VerdictStatus.SUPPORTED in outcomes and any(
+        outcome in {VerdictStatus.UNSUPPORTED, VerdictStatus.NEEDS_REVIEW} for outcome in outcomes
     )
 
 

@@ -23,6 +23,7 @@ services:
       dockerfile: infra/docker/api.Dockerfile
     environment:
       API_PORT: ${API_PORT:-8000}
+      EXPERIMENT_NAME:
       DATABASE_URL: postgresql+psycopg://evidencegraph:evidencegraph@postgres:5432/evidencegraph
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       STUB_MODE: ${STUB_MODE:-false}
@@ -71,6 +72,8 @@ services:
       JOB_BACKOFF_BASE_SECONDS: ${JOB_BACKOFF_BASE_SECONDS:-30}
       JOB_LOCK_TIMEOUT_SECONDS: ${JOB_LOCK_TIMEOUT_SECONDS:-900}
       WORKER_POLL_SECONDS: ${WORKER_POLL_SECONDS:-2}
+      HF_HOME: /app/model-cache
+      EXPERIMENT_NAME:
       RETRIEVAL_TOP_K: ${RETRIEVAL_TOP_K:-20}
       RETRIEVAL_BM25_K1: ${RETRIEVAL_BM25_K1:-1.5}
       RETRIEVAL_BM25_B: ${RETRIEVAL_BM25_B:-0.75}
@@ -84,6 +87,7 @@ services:
       POLICY_TAU_C:
     volumes:
       - uploaded_files:/app/storage
+      - model_cache:/app/model-cache
     depends_on:
       api:
         condition: service_healthy
@@ -103,3 +107,4 @@ services:
 volumes:
   postgres_data:
   uploaded_files:
+  model_cache:

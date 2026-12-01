@@ -38,6 +38,7 @@ from persistence.models import (
     WorkspaceReviewRow,
 )
 from persistence.repositories import PersistenceRepository
+from worker.orchestration.verification import prepare_analysis_run
 
 Payload = dict[str, Any]
 Row = TypeVar("Row", bound=Base)
@@ -51,6 +52,12 @@ class ProjectInput(BaseModel):
     description: str | None = None
 
 
+class AnalysisInput(BaseModel):
+    """Optional checked-in experiment for a manual rerun."""
+
+    experiment_name: str | None = None
+
+
 class ReviewInput(BaseModel):
     """A human decision and its rationale."""
 
@@ -59,6 +66,7 @@ class ReviewInput(BaseModel):
     override_verdict: VerdictStatus
     note: str = Field(min_length=1)
     flag_for_rerun: bool = False
+    run_id: UUID | None = None
 
 
 def _utc(value: datetime | None) -> datetime | None:
@@ -91,7 +99,11 @@ def _project(db: Session, row: ProjectRow) -> Payload:
 
 def _document(db: Session, row: DocumentRow) -> Payload:
     files = PersistenceRepository(db).get_document_files(row.id)
-    statuses = {file.status for file in files}
+    statuses = {
+        "queued" if file.status == "error" and file.available_at is not None else file.status
+        for file in files
+        if file is row or file.status != "error" or file.available_at is not None
+    }
     status = next(s for s in ("error", "processing", "queued", "complete") if s in statuses)
     count = db.scalar(select(func.count(ClaimRow.id)).where(ClaimRow.document_id == row.id))
     return dict(
@@ -218,9 +230,7 @@ def _trace(db: Session, claim: ClaimRow, verdict: VerdictRow, run: AnalysisRunRo
                 document_id=chunk.document_id,
                 evidence_text=chunk.text,
                 source_anchor=_anchor(location),
-                retrieval_rank=(
-                    retrieval.get(str(chunk.id), {}).get("retrieval_rank")
-                ),
+                retrieval_rank=(retrieval.get(str(chunk.id), {}).get("retrieval_rank")),
                 relevance_rank=retrieval.get(str(chunk.id), {}).get("rank"),
                 retrieval_score=retrieval.get(str(chunk.id), {}).get("retrieval_score"),
                 bm25_score=retrieval.get(str(chunk.id), {}).get("bm25_score"),
@@ -257,6 +267,10 @@ def _trace(db: Session, claim: ClaimRow, verdict: VerdictRow, run: AnalysisRunRo
             )
             for n in nli
         ],
+        scientific_checks=[
+            item.model_dump(mode="json")
+            for item in PersistenceRepository(db).list_pack_validation_results(run.id, claim.id)
+        ],
         numeric_checks=[
             dict(
                 evidence_id=c.evidence_chunk_id,
@@ -269,7 +283,7 @@ def _trace(db: Session, claim: ClaimRow, verdict: VerdictRow, run: AnalysisRunRo
         ],
         verdict=dict(
             verdict_status=verdict.status,
-            policy_rule_fired=None,
+            policy_rule_fired=verdict.reason,
             policy_version=verdict.policy_version,
             abstention_reason=verdict.reason if verdict.status == "Needs Review" else None,
             reason=verdict.reason,
@@ -287,19 +301,31 @@ def _run(db: Session, run: AnalysisRunRow) -> Payload:
     companion = db.scalar(
         select(DocumentRow.file_hash).where(DocumentRow.parent_document_id == doc.id)
     )
+    snapshot = run.configuration.get("evidence_snapshot")
+    if snapshot is not None:
+        children = db.scalars(
+            select(DocumentRow.id).where(DocumentRow.parent_document_id == doc.id)
+        )
+        companion = next(
+            (snapshot[str(child)] for child in children if str(child) in snapshot), None
+        )
     count = db.scalar(select(func.count(VerdictRow.id)).where(VerdictRow.run_id == run.id))
     return dict(
         run_id=run.id,
         document_id=doc.id,
         started_at=_utc(run.created_at),
         completed_at=_utc(run.completed_at),
-        status="complete",
+        status=run.status,
         claim_count=count,
-        error_count=0,
+        error_count=int(run.error_code is not None),
+        error_code=run.error_code,
         policy_version=run.policy_version,
         configuration=run.configuration,
         model_versions=run.model_versions,
+        pipeline_versions=dict(run.model_versions, policy=run.policy_version),
+        experiment_config=run.configuration.get("experiment_config"),
         input_hashes=dict(pdf_sha256=doc.file_hash, csv_sha256=companion),
+        evidence_snapshot=snapshot,
     )
 
 
@@ -415,6 +441,28 @@ def create_workspace_router(settings: Settings, sessions: sessionmaker[Session])
         with sessions() as db:
             return _document(db, _get(db, DocumentRow, document_id))
 
+    @router.post("/documents/{document_id}/analyze", status_code=202)
+    def rerun(document_id: UUID, body: AnalysisInput | None = None) -> Payload:
+        with sessions.begin() as db:
+            doc = db.get(DocumentRow, document_id, with_for_update=True)
+            if doc is None or doc.file_type != "pdf":
+                raise NotFoundError()
+            if doc.status not in {"complete", "error"} or doc.available_at is not None:
+                raise ConflictError("analysis_pending", "This paper already has pending work.")
+            doc.requested_run_id = uuid4()
+            doc.status = "queued"
+            doc.attempts = 0
+            doc.processing_error = None
+            config = settings
+            if body is not None and body.experiment_name is not None:
+                config = settings.model_copy(update={"experiment_name": body.experiment_name})
+            try:
+                run = prepare_analysis_run(db, doc, config)
+            except ValueError as exc:
+                raise AppError("unknown_experiment", str(exc), "experiment_name") from exc
+            run.status = "queued"
+            return dict(run_id=run.id, status=run.status)
+
     @router.get("/documents/{document_id}/claims")
     def claims(
         document_id: UUID,
@@ -427,7 +475,9 @@ def create_workspace_router(settings: Settings, sessions: sessionmaker[Session])
             _get(db, DocumentRow, document_id)
             last = (
                 select(AnalysisRunRow.id)
-                .where(AnalysisRunRow.document_id == document_id)
+                .where(
+                    AnalysisRunRow.document_id == document_id, AnalysisRunRow.status == "complete"
+                )
                 .order_by(AnalysisRunRow.created_at.desc(), AnalysisRunRow.id.desc())
                 .limit(1)
                 .scalar_subquery()
@@ -472,8 +522,21 @@ def create_workspace_router(settings: Settings, sessions: sessionmaker[Session])
     def review(claim_id: UUID, body: ReviewInput) -> Payload:
         """Record a human decision against the current system verdict."""
         with sessions.begin() as db:
-            verdict = _latest(db, claim_id)
-            event = WorkspaceReviewRow(verdict_id=verdict.id, **body.model_dump(mode="json"))
+            verdict: VerdictRow | None
+            if body.run_id is None:
+                verdict = _latest(db, claim_id)
+            else:
+                verdict = db.scalar(
+                    select(VerdictRow).where(
+                        VerdictRow.claim_id == claim_id,
+                        VerdictRow.run_id == body.run_id,
+                    )
+                )
+                if verdict is None:
+                    raise NotFoundError()
+            event = WorkspaceReviewRow(
+                verdict_id=verdict.id, **body.model_dump(mode="json", exclude={"run_id"})
+            )
             db.add(event)
             db.flush()
             return _review(event, verdict)

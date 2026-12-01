@@ -83,6 +83,9 @@ class DocumentRow(Base):
     __tablename__ = "documents"
 
     display_name: Mapped[str | None] = mapped_column(String(512))
+    requested_run_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    attempts: Mapped[int] = mapped_column(Integer, server_default="0", default=0)
+    available_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
@@ -258,6 +261,8 @@ class AnalysisRunRow(Base):
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="complete", server_default="complete")
+    error_code: Mapped[str | None] = mapped_column(String(64))
 
 
 class VerificationResultRow(Base):

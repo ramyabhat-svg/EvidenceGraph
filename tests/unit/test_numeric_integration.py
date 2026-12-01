@@ -178,3 +178,12 @@ def test_percentage_point_difference_can_use_two_separate_endpoint_passages():
     assert result.overall == CheckResult.MATCH
     assert result.reason == "matching_evidence_found"
     assert result.trace and "Derived absolute difference" in result.trace[0]
+
+    conflicting = evidence[1].model_copy(update={
+        "chunk_id": uuid4(),
+        "text": evidence[1].text.replace("80%", "70%"),
+    })
+    for candidates in ([*evidence, conflicting], [conflicting, *reversed(evidence)]):
+        result = verify_numeric_claim(claim, candidates)[0]
+        assert result.overall == CheckResult.INCOMPARABLE
+        assert result.reason == "conflicting_evidence"

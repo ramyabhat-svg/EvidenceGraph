@@ -83,29 +83,15 @@ def extract_claims(chunks: list[EvidenceChunk], file_hash: str) -> list[Claim]:
     paragraph_chunks = [
         chunk for chunk in chunks if chunk.anchor.kind is AnchorKind.PARAGRAPH
     ]
-    labelled = [
-        (chunk, match.start(), match.end(), _labelled_claim_text(chunk.text, match))
-        for chunk in paragraph_chunks
-        for match in [_CLAIM_MARKER.search(chunk.text)]
-        if match is not None
-    ]
     candidates: list[tuple[EvidenceChunk, int, str]] = []
-
-    if labelled:
-        for chunk, _start, end, text in labelled:
-            if text:
-                candidates.extend(_sentences(chunk, text, end))
-    else:
-        for chunk in paragraph_chunks:
-            if _HEADING.fullmatch(chunk.text) or _METADATA.match(chunk.text):
-                continue
-            if _PAGE_FOOTER.search(chunk.text) or _BOILERPLATE.search(chunk.text):
-                continue
-            for sentence_chunk, offset, sentence in _sentences(chunk, chunk.text, 0):
-                for assertion, assertion_offset in _split_independent_comparisons(sentence, offset):
-                    cleaned = assertion.strip()
-                    leading = len(assertion) - len(assertion.lstrip())
-                    candidates.append((sentence_chunk, assertion_offset + leading, cleaned))
+    for chunk in paragraph_chunks:
+        marker = _CLAIM_MARKER.match(chunk.text)
+        offset = marker.end() if marker else 0
+        for source, start, sentence in _sentences(chunk, chunk.text[offset:], offset):
+            candidates.extend(
+                (source, position, assertion.strip())
+                for assertion, position in _split_independent_comparisons(sentence, start)
+            )
 
     claims: list[Claim] = []
     seen: set[tuple[str, str]] = set()

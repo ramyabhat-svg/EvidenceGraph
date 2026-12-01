@@ -495,6 +495,65 @@
         }
       }
     },
+    "/api/v1/workspace/documents/{document_id}/analyze": {
+      "post": {
+        "summary": "Rerun",
+        "operationId": "rerun_api_v1_workspace_documents__document_id__analyze_post",
+        "parameters": [
+          {
+            "name": "document_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Document Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AnalysisInput"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "title": "Response Rerun Api V1 Workspace Documents  Document Id  Analyze Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workspace/documents/{document_id}/claims": {
       "get": {
         "summary": "Claims",
@@ -879,6 +938,24 @@
   },
   "components": {
     "schemas": {
+      "AnalysisInput": {
+        "properties": {
+          "experiment_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Experiment Name"
+          }
+        },
+        "type": "object",
+        "title": "AnalysisInput",
+        "description": "Optional checked-in experiment for a manual rerun."
+      },
       "AnalysisRunVerdictsResponse": {
         "properties": {
           "analysis_run_id": {
@@ -1641,6 +1718,18 @@
             "type": "boolean",
             "title": "Flag For Rerun",
             "default": false
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
           }
         },
         "type": "object",

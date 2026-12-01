@@ -23,7 +23,9 @@ function useResource<T>(path: string | null, polling?: (value: T) => boolean): {
         setState({path, data});
         if (polling?.(data)) timer = setTimeout(load, 5000);
       } catch (error) {
-        if (!controller.signal.aborted) setState({path, error: message(error)});
+        if (controller.signal.aborted) return;
+        setState(previous => ({path, data: previous.path === path ? previous.data : undefined, error: message(error)}));
+        if (polling) timer = setTimeout(load, 10000);
       }
     };
     void load();
@@ -121,6 +123,19 @@ function Pagination({page, total, setPage}: {page: number; total: number; setPag
 const isActive = (document: Document) => ['queued', 'processing'].includes(document.status);
 
 function Claims({project, id}: {project: string; id: string}) {
+  const [rerunError, setRerunError] = useState('');
+  const [rerunning, setRerunning] = useState(false);
+  async function rerun() {
+    setRerunning(true);
+    setRerunError('');
+    try {
+      await request('/documents/' + id + '/analyze', {method: 'POST'});
+      window.location.reload();
+    } catch (failure) {
+      setRerunError(message(failure));
+      setRerunning(false);
+    }
+  }
   const [filter, setFilter] = useState('');
   const [page, setPage] = useState(1);
   const path = '/documents/' + id;
@@ -129,7 +144,13 @@ function Claims({project, id}: {project: string; id: string}) {
     document.data?.status === 'complete' ? path + '/claims?page=' + page +
       (filter ? '&status=' + encodeURIComponent(filter) : '') : null);
   if (!document.data) return <Loading error={document.error} />;
-  return <><Heading title={document.data.display_name}><Status value={document.data.status} /></Heading>
+  return <><Heading title={document.data.display_name}><Status value={document.data.status} />
+      {engineeringEnabled && ['complete', 'error'].includes(document.data.status) &&
+        <button disabled={rerunning} onClick={rerun}>Run again</button>}
+    </Heading>
+    {rerunError && <p role="alert">{rerunError}</p>}
+    {document.data.status === 'complete' && document.data.error_message &&
+      <p role="status">Companion CSV could not be used. {document.data.error_message}</p>}
     {document.data.status !== 'complete' ? <p role="status">{document.data.progress_message} {document.data.error_message}</p> :
     <><div className="toolbar"><h2>Extracted claims</h2><label>Verdict <select value={filter}
       onChange={event => {setFilter(event.target.value); setPage(1);}}>
@@ -144,7 +165,7 @@ function Claims({project, id}: {project: string; id: string}) {
   </>;
 }
 
-function ReviewForm({id, onReview}: {id: string; onReview: (review: Review) => void}) {
+function ReviewForm({id, runId, onReview}: {id: string; runId: string; onReview: (review: Review) => void}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -157,7 +178,7 @@ function ReviewForm({id, onReview}: {id: string; onReview: (review: Review) => v
     setError('');
     try {
       const review = await request<Review>('/claims/' + id + '/reviews', post({
-        reviewer_id: data.get('reviewer_id'), override_verdict: data.get('override_verdict'),
+        run_id: runId, reviewer_id: data.get('reviewer_id'), override_verdict: data.get('override_verdict'),
         note, flag_for_rerun: data.has('flag_for_rerun'),
       }));
       onReview(review); form.reset();
@@ -196,7 +217,7 @@ export function ClaimRecord({trace, project, addedReviews = [], onReview}: {
         <p>No numeric slots.</p>}</section>
       <section><h2>Evidence and checks</h2>{trace.retrieved_evidence.length === 0 && <p>No evidence candidates.</p>}
         {trace.retrieved_evidence.map(item => <article key={item.evidence_id} className="evidence">
-          <small>{item.retrieval_rank != null && `Rank ${item.retrieval_rank} · `}{anchorLabel(item.source_anchor)}</small><p>{item.evidence_text}</p>
+          <small>{item.retrieval_rank != null && `Retrieval rank ${item.retrieval_rank} · `}{anchorLabel(item.source_anchor)}</small><p>{item.evidence_text}</p>
           {[['BM25', item.bm25_score], ['Dense', item.dense_score], ['RRF', item.rrf_score ?? null], ['Reranker', item.reranker_score]]
             .filter(([, score]) => score !== null).map(([label, score]) => <small key={label}>{label} {score} </small>)}
           {trace.nli_results.filter(nli => nli.evidence_id === item.evidence_id).map((nli, index) =>
@@ -216,9 +237,10 @@ export function ClaimRecord({trace, project, addedReviews = [], onReview}: {
     </div><aside><section className="margin-note"><h2>Verdict</h2><p>System <Status value={trace.verdict.verdict_status} /></p>
       {reviews[0] && <p>Human <Status value={reviews[0].override_verdict} /></p>}
       <p className="annotation">{trace.verdict.policy_version} · {date(trace.verdict.run_timestamp)}</p>
-      {trace.verdict.policy_rule_fired !== null && <p>Rule {trace.verdict.policy_rule_fired}</p>}
-      {trace.verdict.abstention_reason && <p>{trace.verdict.abstention_reason.replaceAll('_', ' ')}</p>}
-    </section><ReviewForm id={trace.claim_id} onReview={onReview} /></aside></div>
+      {typeof trace.verdict.policy_rule_fired === "number" && <p>Rule {trace.verdict.policy_rule_fired}</p>}
+      {(trace.verdict.reason || trace.verdict.abstention_reason) &&
+        <p>{(trace.verdict.reason || trace.verdict.abstention_reason)?.replaceAll('_', ' ')}</p>}
+    </section><ReviewForm id={trace.claim_id} runId={trace.verdict.run_id} onReview={onReview} /></aside></div>
   </>;
 }
 

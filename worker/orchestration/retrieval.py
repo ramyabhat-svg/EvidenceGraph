@@ -6,7 +6,7 @@ import math
 import re
 from collections import Counter
 from dataclasses import dataclass
-from typing import Iterable, Sequence
+from typing import Iterable, Sequence, TypedDict
 from uuid import UUID
 
 from sqlalchemy import select
@@ -26,6 +26,13 @@ from worker.orchestration.embeddings import (
 )
 
 _TOKEN_PATTERN = re.compile(r"\w+", flags=re.UNICODE)
+
+
+class ComponentScores(TypedDict):
+    bm25_score: float | None
+    dense_score: float | None
+    bm25_rank: int | None
+    dense_rank: int | None
 
 
 class RetrievalContractError(ValueError):
@@ -58,6 +65,7 @@ def bm25_retrieve(
     top_k: int,
     k1: float,
     b: float,
+    frequencies: Sequence[Counter[str]] | None = None,
 ) -> list[RankedEvidence]:
     """Rank evidence chunks with BM25 and return positive matches in stable order."""
     if top_k < 1:
@@ -75,16 +83,16 @@ def bm25_retrieve(
     if not documents:
         return []
 
-    tokenized = [_tokens(chunk.text) for chunk in documents]
-    lengths = [len(terms) for terms in tokenized]
+    if frequencies is None:
+        frequencies = [Counter(_tokens(chunk.text)) for chunk in documents]
+    lengths = [sum(terms.values()) for terms in frequencies]
     average_length = sum(lengths) / len(lengths)
     if average_length == 0:
         return []
 
     document_frequency: Counter[str] = Counter()
-    frequencies = [Counter(terms) for terms in tokenized]
-    for terms in tokenized:
-        document_frequency.update(set(terms))
+    for term in set(query_terms):
+        document_frequency[term] = sum(term in terms for terms in frequencies)
 
     scored: list[tuple[int, EvidenceChunk, float]] = []
     for index, chunk in enumerate(documents):
@@ -97,9 +105,7 @@ def bm25_retrieve(
             inverse_document_frequency = math.log(
                 1.0 + (len(documents) - frequency + 0.5) / (frequency + 0.5)
             )
-            normalization = k1 * (
-                1.0 - b + b * lengths[index] / average_length
-            )
+            normalization = k1 * (1.0 - b + b * lengths[index] / average_length)
             score += inverse_document_frequency * (
                 term_frequency * (k1 + 1.0) / (term_frequency + normalization)
             )
@@ -127,7 +133,7 @@ def reciprocal_rank_fusion(
 
     chunks: dict[tuple[UUID, UUID], EvidenceChunk] = {}
     fused_scores: dict[tuple[UUID, UUID], float] = {}
-    components: dict[tuple[UUID, UUID], dict[str, float | int | None]] = {}
+    components: dict[tuple[UUID, UUID], ComponentScores] = {}
     for ranking in rankings:
         seen_in_ranking: set[tuple[UUID, UUID]] = set()
         for item in ranking:
@@ -144,13 +150,12 @@ def reciprocal_rank_fusion(
                 key,
                 {"bm25_score": None, "dense_score": None, "bm25_rank": None, "dense_rank": None},
             )
-            for score_name, rank_name in (
-                ("bm25_score", "bm25_rank"), ("dense_score", "dense_rank")
-            ):
-                score = getattr(item, score_name)
-                if score is not None:
-                    component[score_name] = score
-                    component[rank_name] = item.rank
+            if item.bm25_score is not None:
+                component["bm25_score"] = item.bm25_score
+                component["bm25_rank"] = item.rank
+            if item.dense_score is not None:
+                component["dense_score"] = item.dense_score
+                component["dense_rank"] = item.rank
             if key in seen_in_ranking:
                 continue
             seen_in_ranking.add(key)
@@ -166,11 +171,24 @@ def reciprocal_rank_fusion(
     )[:top_k]
     return [
         RankedEvidence(
-            chunk=chunks[key], score=fused_scores[key], rank=rank,
-            rrf_score=fused_scores[key], **components[key],
+            chunk=chunks[key],
+            score=fused_scores[key],
+            rank=rank,
+            rrf_score=fused_scores[key],
+            **components[key],
         )
         for rank, key in enumerate(ordered, start=1)
     ]
+
+
+def project_evidence_snapshot(session: Session, project_id: UUID) -> dict[str, str]:
+    """Capture the eligible files and their content hashes in one query."""
+    rows = session.execute(
+        select(DocumentRow.id, DocumentRow.file_hash)
+        .where(DocumentRow.project_id == project_id, DocumentRow.status == "complete")
+        .order_by(DocumentRow.id)
+    )
+    return {str(document_id): file_hash for document_id, file_hash in rows}
 
 
 def retrieve_project_evidence(
@@ -186,41 +204,54 @@ def retrieve_project_evidence(
     if session.get(ProjectRow, project_id) is None:
         raise PersistenceNotFoundError(f"project {project_id} does not exist")
 
-    repository = PersistenceRepository(session)
-    document_ids = session.scalars(
-        select(DocumentRow.id)
-        .where(DocumentRow.project_id == project_id, DocumentRow.status == "complete")
-        .order_by(DocumentRow.id)
-    )
-    persisted_chunks: list[EvidenceChunk] = []
-    for document_id in document_ids:
-        ingestion_result = repository.get_ingestion_result(document_id)
-        persisted_chunks.extend(ingestion_result.chunks)
-
-    if exclude_source is not None:
-        excluded_document_id, excluded_anchor_id = exclude_source
-        persisted_chunks = [
+    snapshot = session.info.get("evidence_snapshot")
+    if snapshot is None:
+        snapshot = project_evidence_snapshot(session, project_id)
+    document_ids = [UUID(key) for key in snapshot]
+    cache_key = ("bm25_corpus", tuple(document_ids))
+    if cache_key not in session.info:
+        repository = PersistenceRepository(session)
+        chunks = [
             chunk
-            for chunk in persisted_chunks
-            if (chunk.document_id, chunk.anchor.anchor_id)
-            != (excluded_document_id, excluded_anchor_id)
+            for document_id in document_ids
+            for chunk in repository.get_ingestion_result(document_id).chunks
         ]
+        session.info[cache_key] = [(chunk, Counter(_tokens(chunk.text))) for chunk in chunks]
+    corpus: list[tuple[EvidenceChunk, Counter[str]]] = session.info[cache_key]
+    selected = [
+        (chunk, tokens)
+        for chunk, tokens in corpus
+        if (chunk.document_id, chunk.anchor.anchor_id) != exclude_source
+    ]
+    options = session.info.get("experiment_retrieval", {})
+    if not options.get("use_table_context", True):
+        selected = [(chunk, tokens) for chunk, tokens in selected if chunk.cells is None]
+    persisted_chunks = [chunk for chunk, _ in selected]
 
     config = settings or get_settings()
-    bm25_results = bm25_retrieve(
-        query,
-        persisted_chunks,
-        top_k=config.retrieval_top_k,
-        k1=config.retrieval_bm25_k1,
-        b=config.retrieval_bm25_b,
+    bm25_results = (
+        bm25_retrieve(
+            query,
+            persisted_chunks,
+            top_k=options.get("bm25_k", config.retrieval_top_k),
+            k1=config.retrieval_bm25_k1,
+            b=config.retrieval_bm25_b,
+            frequencies=[terms for _, terms in selected],
+        )
+        if options.get("use_bm25", True)
+        else []
     )
-    dense_results = dense_retrieve_project_evidence(
-        session,
-        project_id,
-        query,
-        exclude_source=exclude_source,
-        settings=config,
-        embedding_service=embedding_service,
+    dense_results = (
+        dense_retrieve_project_evidence(
+            session,
+            project_id,
+            query,
+            exclude_source=exclude_source,
+            settings=config,
+            embedding_service=embedding_service,
+        )
+        if options.get("use_dense", True)
+        else []
     )
     return reciprocal_rank_fusion(
         [bm25_results, dense_results],
@@ -243,12 +274,17 @@ def dense_retrieve_project_evidence(
     if session.get_bind().dialect.name != "postgresql":
         return []
 
+    snapshot = session.info.get("evidence_snapshot")
+    eligible = (
+        DocumentRow.status == "complete"
+        if snapshot is None else DocumentRow.id.in_([UUID(key) for key in snapshot])
+    )
     has_embeddings = session.scalar(
         select(EvidenceChunkRow.id)
         .join(DocumentRow, DocumentRow.id == EvidenceChunkRow.document_id)
         .where(
             DocumentRow.project_id == project_id,
-            DocumentRow.status == "complete",
+            eligible,
             EvidenceChunkRow.embedding.is_not(None),
             EvidenceChunkRow.embedding_model_id == EMBEDDING_MODEL_ID,
             EvidenceChunkRow.embedding_model_revision == EMBEDDING_MODEL_REVISION,
@@ -277,12 +313,14 @@ def dense_retrieve_project_evidence(
         .join(DocumentRow, DocumentRow.id == EvidenceChunkRow.document_id)
         .where(
             DocumentRow.project_id == project_id,
-            DocumentRow.status == "complete",
+            eligible,
             EvidenceChunkRow.embedding.is_not(None),
             EvidenceChunkRow.embedding_model_id == EMBEDDING_MODEL_ID,
             EvidenceChunkRow.embedding_model_revision == EMBEDDING_MODEL_REVISION,
         )
     )
+    if not session.info.get("experiment_retrieval", {}).get("use_table_context", True):
+        statement = statement.where(SourceLocationRow.kind == "paragraph")
     if exclude_source is not None:
         excluded_document_id, excluded_anchor_id = exclude_source
         statement = statement.where(

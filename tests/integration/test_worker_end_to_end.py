@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from uuid import UUID
 
@@ -182,6 +183,12 @@ def test_queued_pdf_reaches_persisted_abstaining_verdict_and_retries_idempotentl
         assert failed is not None
         assert failed.status == "error"
         assert failed.processing_error == "semantic_verification_failed"
+        failed_run = session.get(AnalysisRunRow, analysis_run_id(target_document_id, config))
+        assert failed_run is not None and failed_run.status == "error"
+        assert failed_run.configuration["evidence_snapshot"] == {
+            str(source_document_id): "a" * 64,
+            str(target_document_id): "b" * 64,
+        }
         assert session.scalar(
             select(ClaimRow.id).where(ClaimRow.document_id == target_document_id)
         ) is None
@@ -189,8 +196,7 @@ def test_queued_pdf_reaches_persisted_abstaining_verdict_and_retries_idempotentl
     with session_factory() as session, session.begin():
         queued = session.get(DocumentRow, target_document_id)
         assert queued is not None
-        queued.status = "queued"
-        queued.processing_error = None
+        queued.available_at = datetime(2000, 1, 1, tzinfo=timezone.utc)
 
     assert ingestion.process_next_document(
         session_factory,

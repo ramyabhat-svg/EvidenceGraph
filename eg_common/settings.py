@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     database_url: str = "postgresql://evidencegraph:evidencegraph@localhost:5432/evidencegraph"
     cors_origins: list[str] = ["http://localhost:5173"]
     api_port: int = 8000
+    experiment_name: str | None = None
     stub_mode: bool = False
     evidencegraph_env: Literal["development", "evaluation", "production"] = "development"
     log_level: str = "INFO"

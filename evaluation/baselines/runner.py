@@ -65,19 +65,19 @@ def evaluate(annotations, traces, *, seed=42):
         )
         top_id = evidence[0]["evidence_id"] if evidence else None
         if expected:
-            keys = {anchor_key(anchor) for anchor in expected}
-            retrieval.append(
-                {
-                    anchor_key(item["source_anchor"]): min(
-                        candidate["retrieval_rank"]
-                        for candidate in evidence
-                        if anchor_key(candidate["source_anchor"])
-                        == anchor_key(item["source_anchor"])
-                    )
+            ranks = {}
+            for anchor in expected:
+                location = anchor_key(anchor)
+                source = anchor.get("document_id") or gold.get("document_id")
+                matches = [
+                    item["retrieval_rank"]
                     for item in evidence
-                    if anchor_key(item["source_anchor"]) in keys
-                }
-            )
+                    if anchor_key(item["source_anchor"]) == location
+                    and (source is None or item.get("document_id") == source)
+                ]
+                if matches:
+                    ranks[(source, location)] = min(matches)
+            retrieval.append(ranks)
         nli = next(
             (item for item in trace.get("nli_results", []) if item["evidence_id"] == top_id), None
         )

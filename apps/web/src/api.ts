@@ -31,7 +31,7 @@ export type Trace = Omit<Claim, 'verdict_status'> & {
     model_name: string; model_revision: string }[];
   numeric_checks: { evidence_id: string; result: string; tolerance: string | null;
     incomparable_reason: string | null; trace: string[] }[];
-  verdict: { verdict_status: Verdict; policy_rule_fired: number | null; abstention_reason: string | null;
+  verdict: { verdict_status: Verdict; policy_rule_fired: number | string | null; reason?: string; abstention_reason: string | null;
     policy_version: string; run_id: string; run_timestamp: string };
   review_history: Review[];
 };

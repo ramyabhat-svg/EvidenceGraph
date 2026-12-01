@@ -42,10 +42,12 @@ def ingest_csv(
             if len(row) != len(header):
                 reasons.append("ragged_row")
 
-            cells = {
-                (h or f"col{i}"): c.strip()
-                for i, (h, c) in enumerate(zip(header, row))
-            }
+            cells = {}
+            for i, value in enumerate(row):
+                key = (header[i] if i < len(header) else "") or f"col{i}"
+                while key in cells:
+                    key = f"{key}#{i + 1}"
+                cells[key] = value.strip()
 
             anchor_id = csv_row_anchor_id(file_hash, r)
 

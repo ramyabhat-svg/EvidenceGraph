@@ -75,8 +75,7 @@ The backend components are integrated under `apps/`, `persistence/`, and `worker
 the pinned `sentence-transformers/all-MiniLM-L6-v2` model (384 dimensions); NLI uses
 `cross-encoder/nli-MiniLM2-L6-H768`; and relevance ranking uses
 `cross-encoder/ms-marco-MiniLM-L6-v2`. Inference is local and CPU-only. Model revisions are pinned
-in the corresponding worker orchestration modules. The current repository does not contain the
-frontend or an evaluation dataset.
+in the corresponding worker orchestration modules. The React workspace is in `apps/web`. Evaluation tools and pilot data are in `evaluation`.
 
 ---
 
@@ -92,7 +91,7 @@ EvidenceGraph/
 ├── domain_packs/scientific_research/ # Scientific Research Pack and lexicon
 ├── eg_common/                # Settings, IDs, errors and structured logging
 ├── persistence/
-│   ├── migrations/versions/  # Alembic revisions 0001 through 0005
+│   ├── migrations/versions/  # Alembic revisions 0001 through 0010
 │   ├── mappers.py
 │   ├── models.py
 │   ├── repositories.py
@@ -422,7 +421,7 @@ uv run alembic upgrade head
 ```
 
 The migration chain currently runs from `0001_persistence_foundation` through
-`0005_one_companion_csv`. Revision `0002_dense_embeddings` enables pgvector and adds the nullable
+`0010_analysis_history`. Revision `0002_dense_embeddings` enables pgvector and adds the nullable
 384-dimensional embedding column.
 
 ### Start the API and worker

@@ -133,9 +133,7 @@ def _seed(
             storage_path=f"evidence-{index}.pdf",
             file_type="pdf",
         )
-        repository.store_ingestion_result(
-            chunk.document_id, IngestionResult(chunks=[chunk])
-        )
+        repository.store_ingestion_result(chunk.document_id, IngestionResult(chunks=[chunk]))
         document = session.get(DocumentRow, chunk.document_id)
         assert document is not None
         document.status = "complete"
@@ -200,9 +198,7 @@ def test_retrieved_numeric_evidence_is_verified_and_persisted_with_decimal_check
         )
         assert result_row is not None
         check_row = session.scalar(
-            select(NumericCheckRow).where(
-                NumericCheckRow.verification_result_id == result_row.id
-            )
+            select(NumericCheckRow).where(NumericCheckRow.verification_result_id == result_row.id)
         )
         assert check_row is not None
         assert check_row.result == expected.value
@@ -257,7 +253,10 @@ def test_verification_retries_reuse_run_and_do_not_duplicate_results(
         assert second == first
         result_rows = session.scalars(select(VerificationResultRow)).all()
         check_rows = session.scalars(select(NumericCheckRow)).all()
-        assert len(result_rows) == 1
+        assert sorted(row.result_type for row in result_rows) == [
+            "domain_validator",
+            "numeric_slot",
+        ]
         assert len(check_rows) == 1
         assert check_rows[0].difference == Decimal("0.0")
 
@@ -308,14 +307,9 @@ def test_nli_verdict_persists_scores_provenance_and_reuses_results_on_retry(
     class FakeNLIService:
         calls = 0
 
-        def classify_pairs(
-            self, pairs: list[tuple[str, str]]
-        ) -> list[NLIClassification]:
+        def classify_pairs(self, pairs: list[tuple[str, str]]) -> list[NLIClassification]:
             self.calls += 1
-            return [
-                NLIClassification(NLILabel.ENTAILMENT, 0.03, 0.94, 0.03)
-                for _ in pairs
-            ]
+            return [NLIClassification(NLILabel.ENTAILMENT, 0.03, 0.94, 0.03) for _ in pairs]
 
     class FakeReranker:
         calls = 0
@@ -372,9 +366,7 @@ def test_nli_verdict_persists_scores_provenance_and_reuses_results_on_retry(
         assert nli_rows[0].model_revision == semantic_verification.NLI_MODEL_REVISION
         assert nli_rows[0].entailment_score == pytest.approx(0.94)
         reranker_rows = session.scalars(
-            select(RerankerResultRow).where(
-                RerankerResultRow.claim_id == persisted_claim_id
-            )
+            select(RerankerResultRow).where(RerankerResultRow.claim_id == persisted_claim_id)
         ).all()
         assert len(reranker_rows) == 1
         assert reranker_rows[0].score == pytest.approx(0.9)
@@ -396,11 +388,14 @@ def test_nli_verdict_persists_scores_provenance_and_reuses_results_on_retry(
         assert snapshot["best_reranker_score"] == pytest.approx(0.9)
         assert snapshot["nli_results"][0]["entailment_score"] == pytest.approx(0.94)
         assert snapshot["retrieval"][0]["rank"] == 1
-        assert session.scalar(
-            select(VerdictEvidenceRow.verdict_id).where(
-                VerdictEvidenceRow.verdict_id == verdict_rows[0].id
+        assert (
+            session.scalar(
+                select(VerdictEvidenceRow.verdict_id).where(
+                    VerdictEvidenceRow.verdict_id == verdict_rows[0].id
+                )
             )
-        ) == verdict_rows[0].id
+            == verdict_rows[0].id
+        )
 
 
 def test_unset_calibration_thresholds_persist_needs_review_without_weights(
@@ -410,13 +405,8 @@ def test_unset_calibration_thresholds_persist_needs_review_without_weights(
     evidence = _evidence(uuid4(), "91.2")
 
     class FakeNLIService:
-        def classify_pairs(
-            self, pairs: list[tuple[str, str]]
-        ) -> list[NLIClassification]:
-            return [
-                NLIClassification(NLILabel.ENTAILMENT, 0.01, 0.98, 0.01)
-                for _ in pairs
-            ]
+        def classify_pairs(self, pairs: list[tuple[str, str]]) -> list[NLIClassification]:
+            return [NLIClassification(NLILabel.ENTAILMENT, 0.01, 0.98, 0.01) for _ in pairs]
 
     class FakeReranker:
         def score_pairs(self, _claim: Claim, evidence_chunks: list[EvidenceChunk]) -> list[float]:
@@ -451,18 +441,11 @@ def test_verdict_evidence_is_ordered_by_reranker_and_keeps_retrieval_scores(
     )
 
     class FakeNLIService:
-        def classify_pairs(
-            self, pairs: list[tuple[str, str]]
-        ) -> list[NLIClassification]:
-            return [
-                NLIClassification(NLILabel.ENTAILMENT, 0.02, 0.96, 0.02)
-                for _ in pairs
-            ]
+        def classify_pairs(self, pairs: list[tuple[str, str]]) -> list[NLIClassification]:
+            return [NLIClassification(NLILabel.ENTAILMENT, 0.02, 0.96, 0.02) for _ in pairs]
 
     class FakeReranker:
-        def score_pairs(
-            self, _claim: Claim, chunks: list[EvidenceChunk]
-        ) -> list[float]:
+        def score_pairs(self, _claim: Claim, chunks: list[EvidenceChunk]) -> list[float]:
             return [0.95 if "direct measurement" in chunk.text else 0.2 for chunk in chunks]
 
     settings = Settings(
@@ -474,9 +457,7 @@ def test_verdict_evidence_is_ordered_by_reranker_and_keeps_retrieval_scores(
         policy_tau_c=0.8,
     )
     with session_factory() as session, session.begin():
-        _project_id, document_id, _claim_obj = _seed(
-            session, evidence=[secondary, preferred]
-        )
+        _project_id, document_id, _claim_obj = _seed(session, evidence=[secondary, preferred])
         numeric = verification.verify_and_persist_document_claims(
             session, document_id, settings=settings
         )

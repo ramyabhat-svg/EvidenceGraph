@@ -1,5 +1,7 @@
 """Database records for projects, queued runs, immutable traces, and review events."""
 
+from typing import Any
+
 from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -15,7 +17,7 @@ class Project(Base):
     """A collection of uploaded documents."""
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 
 
 class Document(Base):
@@ -27,7 +29,7 @@ class Document(Base):
     pdf_hash: Mapped[str] = mapped_column(String(64))
     pdf_path: Mapped[str]
     csv_path: Mapped[str | None]
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 
 
 class CompanionFile(Base):
@@ -45,7 +47,7 @@ class Run(Base):
     document_id: Mapped[str] = mapped_column(ForeignKey("documents.id"), index=True)
     status: Mapped[str] = mapped_column(String(16), index=True)
     queued_at: Mapped[str]
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 
 
 class Claim(Base):
@@ -60,7 +62,7 @@ class Trace(Base):
     __tablename__ = "claim_traces"
     claim_id: Mapped[str] = mapped_column(ForeignKey("claims.id"), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id"), primary_key=True)
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 
 
 class Review(Base):
@@ -70,7 +72,7 @@ class Review(Base):
     claim_id: Mapped[str] = mapped_column(ForeignKey("claims.id"), index=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("analysis_runs.id"))
     created_at: Mapped[str]
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 
 
 class GraphEdge(Base):
@@ -87,5 +89,5 @@ class Annotation(Base):
     __tablename__ = "annotations"
     id: Mapped[str] = mapped_column(primary_key=True)
     claim_id: Mapped[str] = mapped_column(ForeignKey("claims.id"), index=True)
-    data: Mapped[dict] = mapped_column(json_type)
+    data: Mapped[dict[str, Any]] = mapped_column(json_type)
 

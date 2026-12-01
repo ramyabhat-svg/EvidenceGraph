@@ -49,7 +49,9 @@ class LocalCPUReranker:
         """Return monotonic sigmoid relevance scores in evidence input order."""
         if not evidence:
             return []
-        model = self._model or self._load_model()
+        if self._model is None:
+            self._model = self._load_model()
+        model = self._model
         pairs = [(claim.claim_text, _evidence_text(chunk)) for chunk in evidence]
         try:
             import torch
@@ -65,13 +67,10 @@ class LocalCPUReranker:
             if isinstance(values, (float, int)):
                 values = [values]
             logits = [
-                float(value[0] if isinstance(value, (list, tuple)) else value)
-                for value in values
+                float(value[0] if isinstance(value, (list, tuple)) else value) for value in values
             ]
             if len(logits) != len(evidence):
-                raise RerankerInferenceError(
-                    "reranker returned the wrong number of pair scores"
-                )
+                raise RerankerInferenceError("reranker returned the wrong number of pair scores")
             if any(not math.isfinite(logit) for logit in logits):
                 raise RerankerInferenceError("reranker returned a non-finite ranking logit")
             return [_sigmoid(logit) for logit in logits]

@@ -6,3 +6,5 @@
 .env
 storage
 .pytest_cache
+
+.audit-*

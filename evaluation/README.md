@@ -68,7 +68,7 @@ candidate ranks, plus whether retrieval returned zero candidates. Apply migratio
 exporting the snapshot.
 
     python -m alembic upgrade head
-    python -m evaluation.export_policy_inputs --dev-run-id <run-uuid> --output dev-policy-inputs.jsonl
+    python -m evaluation.export_policy_inputs --dev-run-id <run-uuid> --split-manifest frozen-splits.json --output dev-policy-inputs.jsonl
 
 Use this command only on runs from the development split. The export includes
 the actual claim, document, and run UUIDs and the PDF SHA-256. Historical runs
@@ -96,3 +96,12 @@ each configuration and record it in the report.
 
 See [Open scientific claim verification pilot](datasets/open_corpus_pilot.md)
 for dataset selection, attribution, physical PDF checks and the dev checkpoint.
+
+
+Set EXPERIMENT_NAME to the filename stem of a checked-in experiment under
+baselines/configs before starting the engineering worker. The workspace run
+report includes the experiment settings and pipeline versions. The
+no-table-context experiment excludes structured PDF and CSV rows from both
+retrievers. The no-abstention experiment requires calibrated thresholds and
+maps remaining review decisions to Unsupported. The frozen split manifest
+maps each PDF and CSV SHA-256 to train, dev, or test.

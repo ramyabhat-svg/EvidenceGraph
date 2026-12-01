@@ -119,6 +119,13 @@ def create_document_router(
                 repository = PersistenceRepository(session)
                 if session.get(ProjectRow, project_id) is None:
                     raise PersistenceNotFoundError(f"project {project_id} does not exist")
+                if parent_document_id is not None:
+                    parent = session.get(DocumentRow, parent_document_id, with_for_update=True)
+                    if parent and parent.project_id == project_id and parent.status != "queued":
+                        raise ConflictError(
+                            "analysis_started", "PDF analysis has already started.",
+                            "parent_document_id",
+                        )
                 repository.create_document(
                     document_id=document_id,
                     project_id=project_id,
@@ -208,11 +215,15 @@ def create_document_router(
                 row.id for row in files if row.file_type == "pdf"
             )
             ordered_files = sorted(files, key=lambda row: (row.file_type != "pdf", str(row.id)))
-            if any(row.status == "error" for row in ordered_files):
+            pdf = ordered_files[0]
+            pending_retry = any(
+                row.status == "error" and row.available_at is not None for row in ordered_files
+            )
+            if pdf.status == "error" and pdf.available_at is None:
                 overall_status = "error"
             elif any(row.status == "processing" for row in ordered_files):
                 overall_status = "processing"
-            elif any(row.status == "queued" for row in ordered_files):
+            elif pending_retry or any(row.status == "queued" for row in ordered_files):
                 overall_status = "queued"
             else:
                 overall_status = "complete"

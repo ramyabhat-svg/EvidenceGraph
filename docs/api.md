@@ -98,3 +98,11 @@ processing status of both files. Human reviews retain the original run and syste
 The engineering store records reranker and NLI scores and exact numeric checks. Original retrieval
 ranks, separate BM25 and dense scores, and run completion timestamps are unavailable for historical
 runs. An empty workspace starts with the project creation screen.
+
+
+## Rerun a paper
+
+Send POST to the workspace document URL with /analyze appended. The response
+contains the new run ID and its queued status. Each run report includes an
+evidence snapshot with file IDs and hashes. For a review of a particular run,
+send its run_id with the review body.
